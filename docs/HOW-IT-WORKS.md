@@ -29,6 +29,10 @@ Firing with C held is a dive and does not reset the fall. If the player dived, s
 
 Each fuel has a thrust power in the game's data (`mThrustPower`). The mod divides it by 5000, the value for liquid biofuel, and multiplies the configured acceleration by the result.
 
+## Cheaper hovering
+
+The game takes fuel out of `mCurrentFuel` every frame, on the host only. While a player hovers, the host puts three quarters of the last frame's burn back. It cannot see a joined player's keys, so for them it counts firing at a steady height as hovering.
+
 ## Reading the jetpack
 
 The mod does not link to the game's own module. It looks up the fields `mActiveEquipments`, `mIsThrusting`, `mCurrentFuelType` and `mAllowedFuelTypes` by name through Unreal's reflection. If a game update renames one, the mod writes an error to the log.

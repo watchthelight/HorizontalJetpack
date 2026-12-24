@@ -10,7 +10,7 @@ A Satisfactory mod for flying with the jetpack. Take off with **Space**, or pres
 | Left Shift + WASD | Sideways, relative to your view |
 | Left Shift alone | Where you look |
 
-Left Shift works together with all of the others. On its own it only pushes sideways, so you still fall. Every key fires the jetpack and burns fuel.
+Left Shift works together with all of the others. On its own it only pushes sideways, so you still fall. Every key fires the jetpack and burns fuel. Hovering burns a quarter of the normal amount.
 
 You keep accelerating for as long as the jetpack fires, with no speed limit and no terminal velocity. The fuel sets the rate:
 
