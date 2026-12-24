@@ -1,6 +1,6 @@
 # Horizontal Jetpack
 
-A Satisfactory mod for flying with the jetpack. Take off with **Space**. From then until you land:
+A Satisfactory mod for flying with the jetpack. Take off with **Space**, or press **Left Shift + C** in the air, for example between two slides. From then until you land:
 
 | Keys | Movement |
 |---|---|

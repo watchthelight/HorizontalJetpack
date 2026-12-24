@@ -4,7 +4,7 @@ All code is in `plugin/Source/HorizontalJetpack/Private/HorizontalJetpackModule.
 
 ## Each frame
 
-1. The mod finds the local player and checks for an equipped jetpack. Flying starts when the jetpack fires and ends on landing.
+1. The mod finds the local player and checks for an equipped jetpack. Flying starts when the jetpack fires, or with Left Shift and C in the air, and ends on landing. Left Shift alone does not start it, because it is also the sprint key.
 2. If the player is flying and holds C or Left Shift without Space, the mod presses the input action the jetpack listens to, through Unreal's Enhanced Input. The game then burns fuel, shows the flames and tells the other players, as it does for a real key.
 3. While the jetpack fires and Left Shift is held, the mod adds `direction * acceleration * frame time` to the horizontal velocity. The direction is the movement input relative to the view. Shift without WASD uses the camera's heading.
 4. The keys decide the vertical speed, described below.
