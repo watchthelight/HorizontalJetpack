@@ -5,8 +5,8 @@ All code is in `plugin/Source/HorizontalJetpack/Private/HorizontalJetpackModule.
 ## Each frame
 
 1. The mod finds the local player and checks for an equipped jetpack. Flying starts when the jetpack fires and ends on landing.
-2. If the player is flying and holds C, WASD or Left Shift without Space, the mod presses the input action the jetpack listens to, through Unreal's Enhanced Input. The game then burns fuel, shows the flames and tells the other players, as it does for a real key.
-3. While the jetpack fires, WASD adds `direction * acceleration * frame time` to the horizontal velocity. The direction is the movement input relative to the view. Shift without WASD uses the camera's heading.
+2. If the player is flying and holds C or Left Shift without Space, the mod presses the input action the jetpack listens to, through Unreal's Enhanced Input. The game then burns fuel, shows the flames and tells the other players, as it does for a real key.
+3. While the jetpack fires and Left Shift is held, the mod adds `direction * acceleration * frame time` to the horizontal velocity. The direction is the movement input relative to the view. Shift without WASD uses the camera's heading.
 4. The keys decide the vertical speed, described below.
 
 ## Vertical movement
@@ -15,7 +15,7 @@ The game adds its own lift while the jetpack fires and damps fast climbs. The mo
 
 - Space adds the fuel's acceleration upwards, C downwards.
 - Space and C together brake to a stop and then hold that height.
-- WASD alone leaves only gravity.
+- Left Shift alone leaves only gravity.
 
 The engine clamps falling at the physics volume's terminal velocity. The mod raises that limit while the local player is airborne with a jetpack and puts it back afterwards. The limit belongs to the area, so anything else falling there is unclamped too.
 
