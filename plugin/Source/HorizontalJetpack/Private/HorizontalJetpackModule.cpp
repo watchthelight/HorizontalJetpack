@@ -1,4 +1,4 @@
-// <wtl> HorizontalJetpack: fly with the jetpack: Space up, C down, both to hover, WASD sideways. Author: watchthelight
+// <wtl> HorizontalJetpack: fly with the jetpack: Space up, C down, both to hover, Shift + WASD sideways. Author: watchthelight
 // Keeps the build folder path out of the DLL (check messages embed __FILE__).
 #line 4 "HorizontalJetpackModule.cpp"
 #include "CoreMinimal.h"
@@ -32,7 +32,7 @@ public:
 		ConfigPath = FPaths::ProjectDir() / TEXT("Configs/HorizontalJetpack.ini");
 		LoadConfig();
 		TickHandle = FWorldDelegates::OnWorldPreActorTick.AddRaw(this, &FHorizontalJetpackModule::OnTick);
-		UE_LOG(LogHorizontalJetpack, Display, TEXT("Horizontal Jetpack 1.5.0 loaded: MaxSpeed %.0f cm/s, Acceleration %.0f cm/s2"), MaxSpeed, Acceleration);
+		UE_LOG(LogHorizontalJetpack, Display, TEXT("Horizontal Jetpack 1.5.1 loaded: MaxSpeed %.0f cm/s, Acceleration %.0f cm/s2"), MaxSpeed, Acceleration);
 	}
 
 	virtual void ShutdownModule() override { FWorldDelegates::OnWorldPreActorTick.Remove(TickHandle); RestoreFallLimit(); }
@@ -382,8 +382,7 @@ private:
 		if (!Movement) { bBoosting = bFlying = false; LastMode = EVertical::None; RestoreFallLimit(); return; }
 		const bool bSpace = Controller->IsInputKeyDown(EKeys::SpaceBar);
 		const bool bC = Controller->IsInputKeyDown(EKeys::C);
-		// The component's acceleration is the WASD input. Shift without WASD pushes where the camera looks.
-		const bool bSideways = !Movement->GetCurrentAcceleration().GetSafeNormal2D().IsNearlyZero() || Controller->IsInputKeyDown(EKeys::LeftShift);
+		const bool bSideways = Controller->IsInputKeyDown(EKeys::LeftShift);
 		const UObject* Worn = Movement->IsFalling() ? FindJetpack(Character, false) : nullptr;
 		const UObject* JetPack = Worn ? FindJetpack(Character, true) : nullptr;
 		if (!Worn) { bFlying = false; }
