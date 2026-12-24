@@ -21,9 +21,11 @@ The engine clamps falling at the physics volume's terminal velocity. The mod rai
 
 ## Fall damage
 
-The game reads fall damage from a curve, using the landing speed. Once a player has fired the jetpack, the mod swaps in a flat curve until they land. Its value is the game's own damage for the speed gained since the jetpack last fired.
+The game reads fall damage from a curve, using the landing speed. The mod keeps that, so only slowing down helps. It takes 5 m/s off the landing speed first, and a landing less than 10 m below the highest point of the flight does no damage. Both apply once the jetpack has fired in that flight.
 
-Firing with C held is a dive and does not reset the fall. If the player dived, still holds crouch and moves sideways at 6 m/s or more and at least half as fast as they fall, the value is zero, because the landing should turn into a slide. The game takes the damage before the slide starts, so this is a prediction. The log says whether the slide happened.
+A shallow landing with crouch held should become a slide without damage. The game takes the damage before a slide starts, so the mod predicts it: 6 m/s or more sideways, and at least half the falling speed. It then swaps in a flat curve with the value zero until the landing.
+
+The game starts a slide when the player sprints, crouches, holds a direction and is fast enough in its own speed record, `mBaseVelocity`. On such a landing the mod keeps the crouch and copies the landing speed into that record. The log says whether the slide happened.
 
 ## Fuel
 

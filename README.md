@@ -23,7 +23,9 @@ You keep accelerating for as long as the jetpack fires, with no speed limit and 
 
 ## Fall damage
 
-Firing the jetpack resets the fall: only the speed gained since it last fired counts for fall damage. Diving with C does not reset it, so a dive into the ground hurts. Land with C held while moving sideways at least half as fast as you fall, and at 6 m/s or more, and you slide out of the dive unhurt.
+What counts is how fast you hit the ground. Firing the jetpack does not make a landing safe by itself: you have to slow down with Space or by hovering, and early enough. The first 5 m/s of the landing speed are forgiven, and a drop of less than 10 m from the highest point of the flight never hurts.
+
+The exception is a slide. Land with Left Shift + W + C held, moving sideways at 6 m/s or more and at least half as fast as you fall, and you slide out unhurt.
 
 ## Install
 
