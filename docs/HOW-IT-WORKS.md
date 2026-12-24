@@ -18,6 +18,8 @@ The engine clamps falling at the physics volume's terminal velocity. The mod rai
 
 The game reads fall damage from a curve, using the landing speed. Once a player has fired the jetpack, the mod swaps in a flat curve until they land. Its value is the game's own damage for the speed gained since the jetpack last fired.
 
+Firing with C held is a dive and does not reset the fall. If the player dived, still holds crouch and moves along the ground at 6 m/s or more, the value is zero, because the landing should turn into a slide. The game takes the damage before the slide starts, so this is a prediction. The log says whether the slide happened.
+
 ## Fuel
 
 Each fuel has a thrust power in the game's data (`mThrustPower`). The mod divides it by 5000, the value for liquid biofuel, and multiplies the configured acceleration by the result.

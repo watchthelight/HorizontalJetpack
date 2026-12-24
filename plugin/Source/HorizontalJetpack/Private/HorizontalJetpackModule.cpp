@@ -60,7 +60,7 @@ private:
 	float BoostAngle = 0.f;
 	FString BoostFuel;
 	// One flight of one player: the downward speed when the jetpack last fired, and the curve that stands in for the game's.
-	struct FFall { double SpeedAtFire = 0.0; TStrongObjectPtr<UCurveFloat> Curve; TWeakObjectPtr<UCurveFloat> Previous; float Damage = 0.f; float GameDamage = 0.f; };
+	struct FFall { double SpeedAtFire = 0.0; TStrongObjectPtr<UCurveFloat> Curve; TWeakObjectPtr<UCurveFloat> Previous; float Damage = 0.f; float GameDamage = 0.f; bool bDived = false; bool bSlide = false; };
 	TMap<TWeakObjectPtr<ACharacter>, FFall> Falls;
 	struct FRemoteFlight { double LastFlying = 0.0; bool bAcceptedBefore = false; bool bIgnoredBefore = false; };
 	TMap<TWeakObjectPtr<UCharacterMovementComponent>, FRemoteFlight> RemoteFlights;
@@ -168,7 +168,7 @@ private:
 			const APlayerController* Player = It->Get();
 			ACharacter* Character = Player && !Player->IsLocalController() ? Cast<ACharacter>(Player->GetPawn()) : nullptr;
 			UCharacterMovementComponent* Movement = Character ? Character->GetCharacterMovement() : nullptr;
-			if (Movement) { UpdateFallDamage(Character); }
+			if (Movement) { UpdateFallDamage(Character, Movement->bWantsToCrouch); }
 			if (Movement && Movement->IsFalling() && FindJetpack(Character, false))
 			{
 				if (!RemoteFlights.Contains(Movement))
@@ -199,9 +199,18 @@ private:
 		return FMath::Max(Curve->GetFloatValue(static_cast<float>(Speed)), Curve->GetFloatValue(static_cast<float>(-Speed)));
 	}
 
+	static bool IsSliding(const UCharacterMovementComponent* Movement)
+	{
+		static const FName Name(TEXT("mIsSliding"));
+		const FBoolProperty* Property = FindFProperty<FBoolProperty>(Movement->GetClass(), Name);
+		return Property && Property->GetPropertyValue_InContainer(Movement);
+	}
+
 	// Firing the jetpack resets the fall. The game takes damage from the landing speed, so while a player who has fired is
 	// in the air its damage curve is replaced by a flat one: the damage for the speed gained since the jetpack last fired.
-	void UpdateFallDamage(ACharacter* Character)
+	// A dive (firing with C) does not reset the fall, so it hurts, unless it ends in a slide: crouch held and enough speed
+	// along the ground. The game takes the damage before the slide starts, so the slide has to be predicted.
+	void UpdateFallDamage(ACharacter* Character, bool bDown)
 	{
 		static const FName DefaultName(TEXT("mFallDamageCurve"));
 		static const FName OverrideName(TEXT("mFallDamageCurveOverride"));
@@ -216,7 +225,7 @@ private:
 			if (Fall)
 			{
 				if (Override->GetObjectPropertyValue_InContainer(Character) == Fall->Curve.Get()) { Override->SetObjectPropertyValue_InContainer(Character, Fall->Previous.Get()); }
-				if (Fall->GameDamage > 0.f) { UE_LOG(LogHorizontalJetpack, Display, TEXT("Landed: fall damage %.0f, without the reset %.0f"), Fall->Damage, Fall->GameDamage); }
+				if (Fall->GameDamage > 0.f) { UE_LOG(LogHorizontalJetpack, Display, TEXT("Landed: fall damage %.0f, without the mod %.0f, dived %d, slide expected %d, sliding %d"), Fall->Damage, Fall->GameDamage, Fall->bDived, Fall->bSlide, IsSliding(Movement)); }
 				Falls.Remove(Character);
 			}
 			return;
@@ -231,14 +240,16 @@ private:
 				Fall->Curve.Reset(NewObject<UCurveFloat>(GetTransientPackage()));
 				Override->SetObjectPropertyValue_InContainer(Character, Fall->Curve.Get());
 			}
-			Fall->SpeedAtFire = Down;
+			if (!bDown) { Fall->SpeedAtFire = Down; }
+			Fall->bDived = bDown;
 		}
 		if (!Fall) { return; }
 		// Slower than at the last firing (a bounce, a climb): the fall starts again from here.
 		Fall->SpeedAtFire = FMath::Min(Fall->SpeedAtFire, Down);
 		const UCurveFloat* Game = Fall->Previous.IsValid() ? Fall->Previous.Get() : Cast<UCurveFloat>(Default->GetObjectPropertyValue_InContainer(Character));
 		if (!Game) { return; }
-		Fall->Damage = DamageAt(Game, Down - Fall->SpeedAtFire);
+		Fall->bSlide = Fall->bDived && (bDown || Movement->bWantsToCrouch) && Movement->Velocity.Size2D() >= 600.0;
+		Fall->Damage = Fall->bSlide ? 0.f : DamageAt(Game, Down - Fall->SpeedAtFire);
 		Fall->GameDamage = DamageAt(Game, Down);
 		Fall->Curve->FloatCurve.Reset();
 		Fall->Curve->FloatCurve.AddKey(0.f, Fall->Damage);
@@ -298,7 +309,7 @@ private:
 		UCharacterMovementComponent* Movement = Character ? Character->GetCharacterMovement() : nullptr;
 		if (!Movement) { bBoosting = bClimbing = false; RestoreFallLimit(); return; }
 		UpdateVertical(Character, Movement, Controller->IsInputKeyDown(EKeys::LeftShift), Controller->IsInputKeyDown(EKeys::C), DeltaSeconds);
-		UpdateFallDamage(Character);
+		UpdateFallDamage(Character, Controller->IsInputKeyDown(EKeys::C));
 
 		const float Speed = static_cast<float>(Movement->Velocity.Size2D());
 		const UObject* JetPack = Movement->IsFalling() && Controller->IsInputKeyDown(EKeys::LeftShift) ? FindJetpack(Character, true) : nullptr;
