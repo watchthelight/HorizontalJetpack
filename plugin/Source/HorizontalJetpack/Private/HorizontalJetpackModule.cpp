@@ -7,6 +7,7 @@
 #include "Engine/World.h"
 #include "GameFramework/Character.h"
 #include "GameFramework/CharacterMovementComponent.h"
+#include "GameFramework/PhysicsVolume.h"
 #include "GameFramework/PlayerController.h"
 #include "HAL/FileManager.h"
 #include "HAL/PlatformTime.h"
@@ -26,16 +27,24 @@ public:
 		ConfigPath = FPaths::ProjectDir() / TEXT("Configs/HorizontalJetpack.ini");
 		LoadConfig();
 		TickHandle = FWorldDelegates::OnWorldPreActorTick.AddRaw(this, &FHorizontalJetpackModule::OnTick);
-		UE_LOG(LogHorizontalJetpack, Display, TEXT("Horizontal Jetpack 1.2.0 loaded: MaxSpeed %.0f cm/s, Acceleration %.0f cm/s2"), MaxSpeed, Acceleration);
+		UE_LOG(LogHorizontalJetpack, Display, TEXT("Horizontal Jetpack 1.3.0 loaded: MaxSpeed %.0f cm/s, Acceleration %.0f cm/s2"), MaxSpeed, Acceleration);
 	}
 
-	virtual void ShutdownModule() override { FWorldDelegates::OnWorldPreActorTick.Remove(TickHandle); }
+	virtual void ShutdownModule() override { FWorldDelegates::OnWorldPreActorTick.Remove(TickHandle); RestoreFallLimit(); }
 
 private:
 	// Speeds are in Unreal units: 100 = 1 metre per second.
 	// 0 = no limit: the player keeps accelerating for as long as the jetpack fires.
 	float MaxSpeed = 0.f;
 	float Acceleration = 2000.f;
+	// Climb rate while the jetpack fires without Shift. 0 = the game's own climb limit and terminal velocity.
+	float VerticalAcceleration = 2000.f;
+	bool bClimbing = false;
+	double ClimbVelocity = 0.0;
+	double ClimbPeak = 0.0;
+	double FallPeak = 0.0;
+	TWeakObjectPtr<APhysicsVolume> FallVolume;
+	float FallVolumeLimit = 0.f;
 	FString ConfigPath;
 	FDateTime ConfigStamp = FDateTime::MinValue();
 	double NextConfigCheck = 0.0;
@@ -56,7 +65,7 @@ private:
 		IFileManager& Files = IFileManager::Get();
 		if (!Files.FileExists(*ConfigPath))
 		{
-			FFileHelper::SaveStringToFile(TEXT("; Horizontal Jetpack. 100 = 1 m/s. Acceleration is for packaged liquid biofuel; other fuels scale from it by their thrust. MaxSpeed=0 means no speed limit. Changes apply within two seconds, no restart needed.\r\nMaxSpeed=0\r\nAcceleration=2000\r\n"), *ConfigPath);
+			FFileHelper::SaveStringToFile(TEXT("; Horizontal Jetpack. 100 = 1 m/s. Acceleration is for packaged liquid biofuel; other fuels scale from it by their thrust. MaxSpeed=0 means no speed limit. Changes apply within two seconds, no restart needed.\r\nMaxSpeed=0\r\nAcceleration=2000\r\n; Climb acceleration with Space alone. 0 = the game's own climb limit and terminal velocity.\r\nVerticalAcceleration=2000\r\n"), *ConfigPath);
 		}
 		const FDateTime Stamp = Files.GetTimeStamp(*ConfigPath);
 		if (Stamp == ConfigStamp) { return; }
@@ -64,9 +73,10 @@ private:
 		FString Text;
 		if (!FFileHelper::LoadFileToString(Text, *ConfigPath)) { return; }
 		float Value = 0.f;
-		if (FParse::Value(*Text, TEXT("MaxSpeed="), Value) && FMath::IsFinite(Value)) { MaxSpeed = FMath::Max(Value, 0.f); }
-		if (FParse::Value(*Text, TEXT("Acceleration="), Value) && FMath::IsFinite(Value)) { Acceleration = FMath::Clamp(Value, 0.f, 50000.f); }
-		UE_LOG(LogHorizontalJetpack, Display, TEXT("Config: MaxSpeed %.0f, Acceleration %.0f"), MaxSpeed, Acceleration);
+		if (FParse::Value(*Text, TEXT("\nMaxSpeed="), Value) && FMath::IsFinite(Value)) { MaxSpeed = FMath::Max(Value, 0.f); }
+		if (FParse::Value(*Text, TEXT("\nVerticalAcceleration="), Value) && FMath::IsFinite(Value)) { VerticalAcceleration = FMath::Clamp(Value, 0.f, 50000.f); }
+		if (FParse::Value(*Text, TEXT("\nAcceleration="), Value) && FMath::IsFinite(Value)) { Acceleration = FMath::Clamp(Value, 0.f, 50000.f); }
+		UE_LOG(LogHorizontalJetpack, Display, TEXT("Config: MaxSpeed %.0f, Acceleration %.0f, VerticalAcceleration %.0f"), MaxSpeed, Acceleration, VerticalAcceleration);
 	}
 
 	struct FFuelScale { float Acceleration = 1.f; FString Name = TEXT("unknown fuel"); };
@@ -176,6 +186,42 @@ private:
 		}
 	}
 
+	void RestoreFallLimit()
+	{
+		if (APhysicsVolume* Volume = FallVolume.Get()) { Volume->TerminalVelocity = FallVolumeLimit; }
+		FallVolume.Reset();
+	}
+
+	// Vertical movement of the local player: no terminal velocity while airborne with a jetpack, and no climb limit
+	// while it fires without Shift. With Shift the game's own climb is kept, so the player can fly level.
+	void UpdateVertical(const ACharacter* Character, UCharacterMovementComponent* Movement, bool bShift, float DeltaSeconds)
+	{
+		const UObject* Worn = VerticalAcceleration > 0.f && Movement->IsFalling() ? FindJetpack(Character, false) : nullptr;
+		APhysicsVolume* Volume = Worn ? Movement->GetPhysicsVolume() : nullptr;
+		if (FallVolume.Get() != Volume)
+		{
+			RestoreFallLimit();
+			if (Volume) { FallVolume = Volume; FallVolumeLimit = Volume->TerminalVelocity; Volume->TerminalVelocity = 1.0e6f; }
+		}
+		const double Vertical = Movement->Velocity.Z;
+		if (Worn) { FallPeak = FMath::Min(FallPeak, Vertical); }
+		else
+		{
+			if (ClimbPeak > 500.0 || FallPeak < -3000.0) { UE_LOG(LogHorizontalJetpack, Display, TEXT("Flight: fastest climb %.0f, fastest fall %.0f cm/s"), ClimbPeak, -FallPeak); }
+			ClimbPeak = FallPeak = 0.0;
+		}
+		if (!Worn || bShift || !FindJetpack(Character, true)) { bClimbing = false; ClimbPeak = FMath::Max(ClimbPeak, Worn ? Vertical : 0.0); return; }
+
+		// The game damps the climb each frame, so continue from the speed set last frame. A large drop means the
+		// player hit something: start again from the real speed.
+		const bool bBlocked = !bClimbing || Vertical < ClimbVelocity - FMath::Max(300.0, FMath::Abs(ClimbVelocity) * 0.25);
+		const double Step = VerticalAcceleration * CurrentFuelScale(Worn).Acceleration * FMath::Min(DeltaSeconds, 0.1f);
+		ClimbVelocity = FMath::Max(Vertical, (bBlocked ? Vertical : ClimbVelocity) + Step);
+		bClimbing = true;
+		Movement->Velocity.Z = ClimbVelocity;
+		ClimbPeak = FMath::Max(ClimbPeak, ClimbVelocity);
+	}
+
 	void OnTick(UWorld* World, ELevelTick TickType, float DeltaSeconds)
 	{
 		if (!World || !World->IsGameWorld() || TickType == LEVELTICK_PauseTick || DeltaSeconds <= 0.f) { return; }
@@ -187,7 +233,8 @@ private:
 		APlayerController* Controller = GEngine ? GEngine->GetFirstLocalPlayerController(World) : nullptr;
 		ACharacter* Character = Controller ? Cast<ACharacter>(Controller->GetPawn()) : nullptr;
 		UCharacterMovementComponent* Movement = Character ? Character->GetCharacterMovement() : nullptr;
-		if (!Movement) { bBoosting = false; return; }
+		if (!Movement) { bBoosting = bClimbing = false; RestoreFallLimit(); return; }
+		UpdateVertical(Character, Movement, Controller->IsInputKeyDown(EKeys::LeftShift), DeltaSeconds);
 
 		const float Speed = static_cast<float>(Movement->Velocity.Size2D());
 		const UObject* JetPack = Movement->IsFalling() && Controller->IsInputKeyDown(EKeys::LeftShift) ? FindJetpack(Character, true) : nullptr;
