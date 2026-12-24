@@ -1,0 +1,217 @@
+// <wtl> HorizontalJetpack: hold Left Shift while the jetpack is firing to thrust along WASD. Author: watchthelight
+// Keeps the build folder path out of the DLL (check messages embed __FILE__).
+#line 4 "HorizontalJetpackModule.cpp"
+#include "CoreMinimal.h"
+#include "Modules/ModuleManager.h"
+#include "Engine/Engine.h"
+#include "Engine/World.h"
+#include "GameFramework/Character.h"
+#include "GameFramework/CharacterMovementComponent.h"
+#include "GameFramework/PlayerController.h"
+#include "HAL/FileManager.h"
+#include "HAL/PlatformTime.h"
+#include "InputCoreTypes.h"
+#include "Misc/FileHelper.h"
+#include "Misc/Parse.h"
+#include "Misc/Paths.h"
+#include "UObject/UnrealType.h"
+
+DEFINE_LOG_CATEGORY_STATIC(LogHorizontalJetpack, Log, All);
+
+class FHorizontalJetpackModule final : public IModuleInterface
+{
+public:
+	virtual void StartupModule() override
+	{
+		ConfigPath = FPaths::ProjectDir() / TEXT("Configs/HorizontalJetpack.ini");
+		LoadConfig();
+		TickHandle = FWorldDelegates::OnWorldPreActorTick.AddRaw(this, &FHorizontalJetpackModule::OnTick);
+		UE_LOG(LogHorizontalJetpack, Display, TEXT("Horizontal Jetpack 1.2.0 loaded: MaxSpeed %.0f cm/s, Acceleration %.0f cm/s2"), MaxSpeed, Acceleration);
+	}
+
+	virtual void ShutdownModule() override { FWorldDelegates::OnWorldPreActorTick.Remove(TickHandle); }
+
+private:
+	// Speeds are in Unreal units: 100 = 1 metre per second.
+	// 0 = no limit: the player keeps accelerating for as long as the jetpack fires.
+	float MaxSpeed = 0.f;
+	float Acceleration = 2000.f;
+	FString ConfigPath;
+	FDateTime ConfigStamp = FDateTime::MinValue();
+	double NextConfigCheck = 0.0;
+	FDelegateHandle TickHandle;
+	bool bBoosting = false;
+	bool bWarnedReflection = false;
+	double BoostStart = 0.0;
+	float BoostStartSpeed = 0.f;
+	float BoostPeakSpeed = 0.f;
+	float BoostAngle = 0.f;
+	FString BoostFuel;
+	struct FRemoteFlight { double LastFlying = 0.0; bool bAcceptedBefore = false; bool bIgnoredBefore = false; };
+	TMap<TWeakObjectPtr<UCharacterMovementComponent>, FRemoteFlight> RemoteFlights;
+	bool bLoggedFuels = false;
+
+	void LoadConfig()
+	{
+		IFileManager& Files = IFileManager::Get();
+		if (!Files.FileExists(*ConfigPath))
+		{
+			FFileHelper::SaveStringToFile(TEXT("; Horizontal Jetpack. 100 = 1 m/s. Acceleration is for packaged liquid biofuel; other fuels scale from it by their thrust. MaxSpeed=0 means no speed limit. Changes apply within two seconds, no restart needed.\r\nMaxSpeed=0\r\nAcceleration=2000\r\n"), *ConfigPath);
+		}
+		const FDateTime Stamp = Files.GetTimeStamp(*ConfigPath);
+		if (Stamp == ConfigStamp) { return; }
+		ConfigStamp = Stamp;
+		FString Text;
+		if (!FFileHelper::LoadFileToString(Text, *ConfigPath)) { return; }
+		float Value = 0.f;
+		if (FParse::Value(*Text, TEXT("MaxSpeed="), Value) && FMath::IsFinite(Value)) { MaxSpeed = FMath::Max(Value, 0.f); }
+		if (FParse::Value(*Text, TEXT("Acceleration="), Value) && FMath::IsFinite(Value)) { Acceleration = FMath::Clamp(Value, 0.f, 50000.f); }
+		UE_LOG(LogHorizontalJetpack, Display, TEXT("Config: MaxSpeed %.0f, Acceleration %.0f"), MaxSpeed, Acceleration);
+	}
+
+	struct FFuelScale { float Acceleration = 1.f; FString Name = TEXT("unknown fuel"); };
+
+	// The game's own thrust power for a fuel, relative to packaged liquid biofuel (5000).
+	static FFuelScale ReadFuelScale(const UObject* Fuel)
+	{
+		FFuelScale Scale;
+		if (!IsValid(Fuel)) { return Scale; }
+		Scale.Name = Fuel->GetName();
+		const FFloatProperty* Thrust = FindFProperty<FFloatProperty>(Fuel->GetClass(), TEXT("mThrustPower"));
+		if (Thrust) { Scale.Acceleration = FMath::Clamp(Thrust->GetPropertyValue_InContainer(Fuel) / 5000.f, 0.1f, 5.f); }
+		return Scale;
+	}
+
+	// Scale of the fuel in the tank right now. The first call logs every fuel the jetpack knows.
+	FFuelScale CurrentFuelScale(const UObject* JetPack)
+	{
+		const FArrayProperty* Fuels = FindFProperty<FArrayProperty>(JetPack->GetClass(), TEXT("mAllowedFuelTypes"));
+		const FObjectPropertyBase* Inner = Fuels ? CastField<FObjectPropertyBase>(Fuels->Inner) : nullptr;
+		const FIntProperty* Current = FindFProperty<FIntProperty>(JetPack->GetClass(), TEXT("mCurrentFuelType"));
+		if (!Inner || !Current)
+		{
+			if (!bLoggedFuels) { bLoggedFuels = true; UE_LOG(LogHorizontalJetpack, Error, TEXT("Fuel fields not found; every fuel uses the base values.")); }
+			return FFuelScale();
+		}
+		FScriptArrayHelper Array(Fuels, Fuels->ContainerPtrToValuePtr<void>(JetPack));
+		if (!bLoggedFuels)
+		{
+			bLoggedFuels = true;
+			for (int32 i = 0; i < Array.Num(); ++i)
+			{
+				const FFuelScale Scale = ReadFuelScale(Inner->GetObjectPropertyValue(Array.GetRawPtr(i)));
+				UE_LOG(LogHorizontalJetpack, Display, TEXT("Fuel %d %s: Acceleration %.0f"), i, *Scale.Name, Acceleration * Scale.Acceleration);
+			}
+		}
+		const int32 Index = Current->GetPropertyValue_InContainer(JetPack);
+		return Array.IsValidIndex(Index) ? ReadFuelScale(Inner->GetObjectPropertyValue(Array.GetRawPtr(Index))) : FFuelScale();
+	}
+
+	// The equipped jetpack, otherwise null. With bOnlyFiring, only while it is firing.
+	const UObject* FindJetpack(const ACharacter* Character, bool bOnlyFiring)
+	{
+		static const FName EquipmentsName(TEXT("mActiveEquipments"));
+		static const FName ThrustingName(TEXT("mIsThrusting"));
+		const FArrayProperty* Equipments = FindFProperty<FArrayProperty>(Character->GetClass(), EquipmentsName);
+		const FObjectPropertyBase* Inner = Equipments ? CastField<FObjectPropertyBase>(Equipments->Inner) : nullptr;
+		UClass* JetPackClass = FindObject<UClass>(nullptr, TEXT("/Script/FactoryGame.FGJetPack"));
+		const FBoolProperty* Thrusting = JetPackClass ? FindFProperty<FBoolProperty>(JetPackClass, ThrustingName) : nullptr;
+		if (!Inner || !Thrusting)
+		{
+			if (!bWarnedReflection)
+			{
+				bWarnedReflection = true;
+				UE_LOG(LogHorizontalJetpack, Error, TEXT("Jetpack fields not found on %s. A game update probably renamed them; HorizontalJetpack does nothing."), *Character->GetClass()->GetName());
+			}
+			return nullptr;
+		}
+		FScriptArrayHelper Array(Equipments, Equipments->ContainerPtrToValuePtr<void>(Character));
+		for (int32 i = 0; i < Array.Num(); ++i)
+		{
+			const UObject* Item = Inner->GetObjectPropertyValue(Array.GetRawPtr(i));
+			if (IsValid(Item) && Item->IsA(JetPackClass) && (!bOnlyFiring || Thrusting->GetPropertyValue_InContainer(Item))) { return Item; }
+		}
+		return nullptr;
+	}
+
+	void EndBoost(float Speed)
+	{
+		if (!bBoosting) { return; }
+		bBoosting = false;
+		UE_LOG(LogHorizontalJetpack, Display, TEXT("Boost %.2f s: %.0f -> peak %.0f, end %.0f cm/s, direction %.0f deg from view, %s"), FPlatformTime::Seconds() - BoostStart, BoostStartSpeed, BoostPeakSpeed, Speed, BoostAngle, *BoostFuel);
+	}
+
+	// Host side for joined players. Their own game does the push, which the host's simulation does not know about and
+	// would pull back. So the host takes a joined player's position while they fly with a jetpack, and until one second
+	// after they land. A joined player without this mod flies exactly as before.
+	void AcceptRemoteFlight(UWorld* World)
+	{
+		const double Now = FPlatformTime::Seconds();
+		for (FConstPlayerControllerIterator It = World->GetPlayerControllerIterator(); It; ++It)
+		{
+			const APlayerController* Player = It->Get();
+			ACharacter* Character = Player && !Player->IsLocalController() ? Cast<ACharacter>(Player->GetPawn()) : nullptr;
+			UCharacterMovementComponent* Movement = Character ? Character->GetCharacterMovement() : nullptr;
+			if (Movement && Movement->IsFalling() && FindJetpack(Character, false))
+			{
+				if (!RemoteFlights.Contains(Movement))
+				{
+					RemoteFlights.Add(Movement, FRemoteFlight{ Now, Movement->bServerAcceptClientAuthoritativePosition != 0, Movement->bIgnoreClientMovementErrorChecksAndCorrection != 0 });
+					Movement->bServerAcceptClientAuthoritativePosition = true;
+					Movement->bIgnoreClientMovementErrorChecksAndCorrection = true;
+				}
+				RemoteFlights[Movement].LastFlying = Now;
+			}
+		}
+		for (auto It = RemoteFlights.CreateIterator(); It; ++It)
+		{
+			UCharacterMovementComponent* Movement = It.Key().Get();
+			if (Movement && Now - It.Value().LastFlying < 1.0) { continue; }
+			if (Movement)
+			{
+				Movement->bServerAcceptClientAuthoritativePosition = It.Value().bAcceptedBefore;
+				Movement->bIgnoreClientMovementErrorChecksAndCorrection = It.Value().bIgnoredBefore;
+			}
+			It.RemoveCurrent();
+		}
+	}
+
+	void OnTick(UWorld* World, ELevelTick TickType, float DeltaSeconds)
+	{
+		if (!World || !World->IsGameWorld() || TickType == LEVELTICK_PauseTick || DeltaSeconds <= 0.f) { return; }
+		if (World->GetNetMode() == NM_ListenServer) { AcceptRemoteFlight(World); }
+
+		const double Now = FPlatformTime::Seconds();
+		if (Now >= NextConfigCheck) { NextConfigCheck = Now + 2.0; LoadConfig(); }
+
+		APlayerController* Controller = GEngine ? GEngine->GetFirstLocalPlayerController(World) : nullptr;
+		ACharacter* Character = Controller ? Cast<ACharacter>(Controller->GetPawn()) : nullptr;
+		UCharacterMovementComponent* Movement = Character ? Character->GetCharacterMovement() : nullptr;
+		if (!Movement) { bBoosting = false; return; }
+
+		const float Speed = static_cast<float>(Movement->Velocity.Size2D());
+		const UObject* JetPack = Movement->IsFalling() && Controller->IsInputKeyDown(EKeys::LeftShift) ? FindJetpack(Character, true) : nullptr;
+		if (!JetPack) { EndBoost(Speed); return; }
+		const FFuelScale Fuel = CurrentFuelScale(JetPack);
+
+		// WASD, relative to the view (the component's acceleration is the movement input). No key held: push where the camera looks.
+		FVector Direction = Movement->GetCurrentAcceleration().GetSafeNormal2D();
+		if (Direction.IsNearlyZero()) { Direction = FRotator(0.f, Controller->GetControlRotation().Yaw, 0.f).Vector(); }
+
+		FVector Horizontal(Movement->Velocity.X, Movement->Velocity.Y, 0.0);
+		const double Before = Horizontal.Size();
+		Horizontal += Direction * Acceleration * Fuel.Acceleration * FMath::Min(DeltaSeconds, 0.1f);
+		// Optional limit from the config. It never slows the player down: speed above it is kept, only turned.
+		if (MaxSpeed > 0.f) { Horizontal = Horizontal.GetClampedToMaxSize(FMath::Max<double>(MaxSpeed, Before)); }
+		Movement->Velocity.X = Horizontal.X;
+		Movement->Velocity.Y = Horizontal.Y;
+
+		if (!bBoosting) { bBoosting = true; BoostStart = Now; BoostStartSpeed = Speed; BoostPeakSpeed = Speed; }
+		BoostFuel = Fuel.Name;
+		// Angle between the view and the push, for the log: 0 forward, 90 right, 180 back, -90 left.
+		BoostAngle = static_cast<float>(FRotator::NormalizeAxis(Direction.Rotation().Yaw - Controller->GetControlRotation().Yaw));
+		BoostPeakSpeed = FMath::Max(BoostPeakSpeed, Speed);
+	}
+};
+
+IMPLEMENT_MODULE(FHorizontalJetpackModule, HorizontalJetpack)

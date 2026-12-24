@@ -1,0 +1,15 @@
+{
+	"FileVersion": 3,
+	"Version": 3,
+	"VersionName": "1.2.0",
+	"SemVersion": "1.2.0",
+	"GameVersion": ">=520140",
+	"FriendlyName": "Horizontal Jetpack",
+	"Description": "Hold Left Shift while the jetpack is firing to thrust forward, back, left or right with WASD (no key: where you look). Stronger fuels accelerate harder.",
+	"Category": "Modding",
+	"CreatedBy": "watchthelight",
+	"CanContainContent": false,
+	"Installed": false,
+	"RequiredOnRemote": false,
+	"Modules": [ { "Name": "HorizontalJetpack", "Type": "Runtime", "LoadingPhase": "Default", "TargetAllowList": [ "Game" ] } ]
+}
