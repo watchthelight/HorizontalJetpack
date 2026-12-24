@@ -4,7 +4,9 @@ A Satisfactory mod. Hold **Left Shift** while the jetpack is firing and it pushe
 
 You keep accelerating for as long as the jetpack fires. The fuel sets the rate.
 
-Hold **Space** without Shift and you keep accelerating upwards at the same rate, with no climb limit. Falling with a jetpack on has no terminal velocity either. While Shift is held the game's normal climb applies, so you can fly level.
+Hold **Space** without Shift and you keep accelerating upwards at the same rate, with no climb limit. Falling with a jetpack on has no terminal velocity either. Hold **C** as well as Space to thrust down instead of up.
+
+Firing the jetpack resets the fall: only the speed gained since it last fired counts for fall damage. While Shift is held the game's normal climb applies, so you can fly level.
 
 | Fuel | Acceleration |
 |---|---|

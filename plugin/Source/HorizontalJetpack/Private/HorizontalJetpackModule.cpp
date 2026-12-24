@@ -3,6 +3,7 @@
 #line 4 "HorizontalJetpackModule.cpp"
 #include "CoreMinimal.h"
 #include "Modules/ModuleManager.h"
+#include "Curves/CurveFloat.h"
 #include "Engine/Engine.h"
 #include "Engine/World.h"
 #include "GameFramework/Character.h"
@@ -15,6 +16,7 @@
 #include "Misc/FileHelper.h"
 #include "Misc/Parse.h"
 #include "Misc/Paths.h"
+#include "UObject/StrongObjectPtr.h"
 #include "UObject/UnrealType.h"
 
 DEFINE_LOG_CATEGORY_STATIC(LogHorizontalJetpack, Log, All);
@@ -27,7 +29,7 @@ public:
 		ConfigPath = FPaths::ProjectDir() / TEXT("Configs/HorizontalJetpack.ini");
 		LoadConfig();
 		TickHandle = FWorldDelegates::OnWorldPreActorTick.AddRaw(this, &FHorizontalJetpackModule::OnTick);
-		UE_LOG(LogHorizontalJetpack, Display, TEXT("Horizontal Jetpack 1.3.0 loaded: MaxSpeed %.0f cm/s, Acceleration %.0f cm/s2"), MaxSpeed, Acceleration);
+		UE_LOG(LogHorizontalJetpack, Display, TEXT("Horizontal Jetpack 1.4.0 loaded: MaxSpeed %.0f cm/s, Acceleration %.0f cm/s2"), MaxSpeed, Acceleration);
 	}
 
 	virtual void ShutdownModule() override { FWorldDelegates::OnWorldPreActorTick.Remove(TickHandle); RestoreFallLimit(); }
@@ -40,6 +42,7 @@ private:
 	// Climb rate while the jetpack fires without Shift. 0 = the game's own climb limit and terminal velocity.
 	float VerticalAcceleration = 2000.f;
 	bool bClimbing = false;
+	bool bClimbingDown = false;
 	double ClimbVelocity = 0.0;
 	double ClimbPeak = 0.0;
 	double FallPeak = 0.0;
@@ -56,6 +59,9 @@ private:
 	float BoostPeakSpeed = 0.f;
 	float BoostAngle = 0.f;
 	FString BoostFuel;
+	// One flight of one player: the downward speed when the jetpack last fired, and the curve that stands in for the game's.
+	struct FFall { double SpeedAtFire = 0.0; TStrongObjectPtr<UCurveFloat> Curve; TWeakObjectPtr<UCurveFloat> Previous; float Damage = 0.f; float GameDamage = 0.f; };
+	TMap<TWeakObjectPtr<ACharacter>, FFall> Falls;
 	struct FRemoteFlight { double LastFlying = 0.0; bool bAcceptedBefore = false; bool bIgnoredBefore = false; };
 	TMap<TWeakObjectPtr<UCharacterMovementComponent>, FRemoteFlight> RemoteFlights;
 	bool bLoggedFuels = false;
@@ -162,6 +168,7 @@ private:
 			const APlayerController* Player = It->Get();
 			ACharacter* Character = Player && !Player->IsLocalController() ? Cast<ACharacter>(Player->GetPawn()) : nullptr;
 			UCharacterMovementComponent* Movement = Character ? Character->GetCharacterMovement() : nullptr;
+			if (Movement) { UpdateFallDamage(Character); }
 			if (Movement && Movement->IsFalling() && FindJetpack(Character, false))
 			{
 				if (!RemoteFlights.Contains(Movement))
@@ -186,6 +193,57 @@ private:
 		}
 	}
 
+	static float DamageAt(const UCurveFloat* Curve, double Speed)
+	{
+		// The curve may be keyed on positive or negative speed; the unused side is flat.
+		return FMath::Max(Curve->GetFloatValue(static_cast<float>(Speed)), Curve->GetFloatValue(static_cast<float>(-Speed)));
+	}
+
+	// Firing the jetpack resets the fall. The game takes damage from the landing speed, so while a player who has fired is
+	// in the air its damage curve is replaced by a flat one: the damage for the speed gained since the jetpack last fired.
+	void UpdateFallDamage(ACharacter* Character)
+	{
+		static const FName DefaultName(TEXT("mFallDamageCurve"));
+		static const FName OverrideName(TEXT("mFallDamageCurveOverride"));
+		const FObjectPropertyBase* Default = FindFProperty<FObjectPropertyBase>(Character->GetClass(), DefaultName);
+		const FObjectPropertyBase* Override = FindFProperty<FObjectPropertyBase>(Character->GetClass(), OverrideName);
+		const UCharacterMovementComponent* Movement = Character->GetCharacterMovement();
+		if (!Default || !Override || !Movement) { return; }
+
+		FFall* Fall = Falls.Find(Character);
+		if (!Movement->IsFalling() || !FindJetpack(Character, false))
+		{
+			if (Fall)
+			{
+				if (Override->GetObjectPropertyValue_InContainer(Character) == Fall->Curve.Get()) { Override->SetObjectPropertyValue_InContainer(Character, Fall->Previous.Get()); }
+				if (Fall->GameDamage > 0.f) { UE_LOG(LogHorizontalJetpack, Display, TEXT("Landed: fall damage %.0f, without the reset %.0f"), Fall->Damage, Fall->GameDamage); }
+				Falls.Remove(Character);
+			}
+			return;
+		}
+		const double Down = FMath::Max(0.0, -Movement->Velocity.Z);
+		if (FindJetpack(Character, true))
+		{
+			if (!Fall)
+			{
+				Fall = &Falls.Add(Character);
+				Fall->Previous = Cast<UCurveFloat>(Override->GetObjectPropertyValue_InContainer(Character));
+				Fall->Curve.Reset(NewObject<UCurveFloat>(GetTransientPackage()));
+				Override->SetObjectPropertyValue_InContainer(Character, Fall->Curve.Get());
+			}
+			Fall->SpeedAtFire = Down;
+		}
+		if (!Fall) { return; }
+		// Slower than at the last firing (a bounce, a climb): the fall starts again from here.
+		Fall->SpeedAtFire = FMath::Min(Fall->SpeedAtFire, Down);
+		const UCurveFloat* Game = Fall->Previous.IsValid() ? Fall->Previous.Get() : Cast<UCurveFloat>(Default->GetObjectPropertyValue_InContainer(Character));
+		if (!Game) { return; }
+		Fall->Damage = DamageAt(Game, Down - Fall->SpeedAtFire);
+		Fall->GameDamage = DamageAt(Game, Down);
+		Fall->Curve->FloatCurve.Reset();
+		Fall->Curve->FloatCurve.AddKey(0.f, Fall->Damage);
+	}
+
 	void RestoreFallLimit()
 	{
 		if (APhysicsVolume* Volume = FallVolume.Get()) { Volume->TerminalVelocity = FallVolumeLimit; }
@@ -194,10 +252,10 @@ private:
 
 	// Vertical movement of the local player: no terminal velocity while airborne with a jetpack, and no climb limit
 	// while it fires without Shift. With Shift the game's own climb is kept, so the player can fly level.
-	void UpdateVertical(const ACharacter* Character, UCharacterMovementComponent* Movement, bool bShift, float DeltaSeconds)
+	void UpdateVertical(const ACharacter* Character, UCharacterMovementComponent* Movement, bool bShift, bool bDown, float DeltaSeconds)
 	{
-		const UObject* Worn = VerticalAcceleration > 0.f && Movement->IsFalling() ? FindJetpack(Character, false) : nullptr;
-		APhysicsVolume* Volume = Worn ? Movement->GetPhysicsVolume() : nullptr;
+		const UObject* Worn = Movement->IsFalling() ? FindJetpack(Character, false) : nullptr;
+		APhysicsVolume* Volume = Worn && VerticalAcceleration > 0.f ? Movement->GetPhysicsVolume() : nullptr;
 		if (FallVolume.Get() != Volume)
 		{
 			RestoreFallLimit();
@@ -210,13 +268,17 @@ private:
 			if (ClimbPeak > 500.0 || FallPeak < -3000.0) { UE_LOG(LogHorizontalJetpack, Display, TEXT("Flight: fastest climb %.0f, fastest fall %.0f cm/s"), ClimbPeak, -FallPeak); }
 			ClimbPeak = FallPeak = 0.0;
 		}
-		if (!Worn || bShift || !FindJetpack(Character, true)) { bClimbing = false; ClimbPeak = FMath::Max(ClimbPeak, Worn ? Vertical : 0.0); return; }
+		if (!Worn || (!bDown && (bShift || VerticalAcceleration <= 0.f)) || !FindJetpack(Character, true)) { bClimbing = false; ClimbPeak = FMath::Max(ClimbPeak, Worn ? Vertical : 0.0); return; }
 
 		// The game damps the climb each frame, so continue from the speed set last frame. A large drop means the
 		// player hit something: start again from the real speed.
-		const bool bBlocked = !bClimbing || Vertical < ClimbVelocity - FMath::Max(300.0, FMath::Abs(ClimbVelocity) * 0.25);
-		const double Step = VerticalAcceleration * CurrentFuelScale(Worn).Acceleration * FMath::Min(DeltaSeconds, 0.1f);
-		ClimbVelocity = FMath::Max(Vertical, (bBlocked ? Vertical : ClimbVelocity) + Step);
+		const double Sign = bDown ? -1.0 : 1.0;
+		const double Rate = VerticalAcceleration > 0.f ? VerticalAcceleration : Acceleration;
+		const bool bBlocked = !bClimbing || bClimbingDown != bDown || Sign * (ClimbVelocity - Vertical) > FMath::Max(500.0, FMath::Abs(ClimbVelocity) * 0.25);
+		const double Next = (bBlocked ? Vertical : ClimbVelocity) + Sign * Rate * CurrentFuelScale(Worn).Acceleration * FMath::Min(DeltaSeconds, 0.1f);
+		// C pushes down against the jetpack's own lift, which the game has already added to the speed.
+		ClimbVelocity = bDown ? FMath::Min(Vertical, Next) : FMath::Max(Vertical, Next);
+		bClimbingDown = bDown;
 		bClimbing = true;
 		Movement->Velocity.Z = ClimbVelocity;
 		ClimbPeak = FMath::Max(ClimbPeak, ClimbVelocity);
@@ -225,6 +287,7 @@ private:
 	void OnTick(UWorld* World, ELevelTick TickType, float DeltaSeconds)
 	{
 		if (!World || !World->IsGameWorld() || TickType == LEVELTICK_PauseTick || DeltaSeconds <= 0.f) { return; }
+		for (auto It = Falls.CreateIterator(); It; ++It) { if (!It.Key().IsValid()) { It.RemoveCurrent(); } }
 		if (World->GetNetMode() == NM_ListenServer) { AcceptRemoteFlight(World); }
 
 		const double Now = FPlatformTime::Seconds();
@@ -234,7 +297,8 @@ private:
 		ACharacter* Character = Controller ? Cast<ACharacter>(Controller->GetPawn()) : nullptr;
 		UCharacterMovementComponent* Movement = Character ? Character->GetCharacterMovement() : nullptr;
 		if (!Movement) { bBoosting = bClimbing = false; RestoreFallLimit(); return; }
-		UpdateVertical(Character, Movement, Controller->IsInputKeyDown(EKeys::LeftShift), DeltaSeconds);
+		UpdateVertical(Character, Movement, Controller->IsInputKeyDown(EKeys::LeftShift), Controller->IsInputKeyDown(EKeys::C), DeltaSeconds);
+		UpdateFallDamage(Character);
 
 		const float Speed = static_cast<float>(Movement->Velocity.Size2D());
 		const UObject* JetPack = Movement->IsFalling() && Controller->IsInputKeyDown(EKeys::LeftShift) ? FindJetpack(Character, true) : nullptr;
