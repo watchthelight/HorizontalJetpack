@@ -23,7 +23,7 @@ You keep accelerating for as long as the jetpack fires, with no speed limit and 
 
 ## Fall damage
 
-Firing the jetpack resets the fall: only the speed gained since it last fired counts for fall damage. Diving with C does not reset it, so a dive into the ground hurts. Land with C held while moving forward at 6 m/s or more and you slide out of the dive unhurt.
+Firing the jetpack resets the fall: only the speed gained since it last fired counts for fall damage. Diving with C does not reset it, so a dive into the ground hurts. Land with C held while moving sideways at least half as fast as you fall, and at 6 m/s or more, and you slide out of the dive unhurt.
 
 ## Install
 

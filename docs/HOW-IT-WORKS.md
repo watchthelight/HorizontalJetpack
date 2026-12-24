@@ -23,7 +23,7 @@ The engine clamps falling at the physics volume's terminal velocity. The mod rai
 
 The game reads fall damage from a curve, using the landing speed. Once a player has fired the jetpack, the mod swaps in a flat curve until they land. Its value is the game's own damage for the speed gained since the jetpack last fired.
 
-Firing with C held is a dive and does not reset the fall. If the player dived, still holds crouch and moves along the ground at 6 m/s or more, the value is zero, because the landing should turn into a slide. The game takes the damage before the slide starts, so this is a prediction. The log says whether the slide happened.
+Firing with C held is a dive and does not reset the fall. If the player dived, still holds crouch and moves sideways at 6 m/s or more and at least half as fast as they fall, the value is zero, because the landing should turn into a slide. The game takes the damage before the slide starts, so this is a prediction. The log says whether the slide happened.
 
 ## Fuel
 
