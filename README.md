@@ -1,12 +1,18 @@
 # Horizontal Jetpack
 
-A Satisfactory mod. Hold **Left Shift** while the jetpack is firing and it pushes you along WASD. With no movement key held, it pushes where you look.
+A Satisfactory mod for flying with the jetpack. Take off with **Space**. From then until you land:
 
-You keep accelerating for as long as the jetpack fires. The fuel sets the rate.
+| Keys | Movement |
+|---|---|
+| Space | Up |
+| C | Down |
+| Space + C | Hover: brake to a stop and hold that height |
+| WASD | Sideways, relative to your view |
+| Left Shift without WASD | Where you look |
 
-Hold **Space** without Shift and you keep accelerating upwards at the same rate, with no climb limit. Falling with a jetpack on has no terminal velocity either. Hold **C** as well as Space to thrust down instead of up.
+WASD works together with all of the others. On its own it only pushes sideways, so you still fall. Every key fires the jetpack and burns fuel.
 
-Firing the jetpack resets the fall: only the speed gained since it last fired counts for fall damage. Diving with C does not reset it, so a dive into the ground hurts. Land with C held while moving forward at 6 m/s or more and you slide out of the dive unhurt. While Shift is held the game's normal climb applies, so you can fly level.
+You keep accelerating for as long as the jetpack fires, with no speed limit and no terminal velocity. The fuel sets the rate:
 
 | Fuel | Acceleration |
 |---|---|
@@ -14,6 +20,10 @@ Firing the jetpack resets the fall: only the speed gained since it last fired co
 | Solid Biofuel, Packaged Liquid Biofuel | 20 m/s² |
 | Packaged Turbofuel, Packaged Rocket Fuel | 32 m/s² |
 | Packaged Ionized Fuel | 39 m/s² |
+
+## Fall damage
+
+Firing the jetpack resets the fall: only the speed gained since it last fired counts for fall damage. Diving with C does not reset it, so a dive into the ground hurts. Land with C held while moving forward at 6 m/s or more and you slide out of the dive unhurt.
 
 ## Install
 
@@ -30,6 +40,8 @@ Windows, Steam version of the game, build 520140 or newer.
 The host and every player who wants the thrust need the mod, version 1.2.0 or newer. Players without it can still join. Joined-player support is new in 1.2.0 and has not been tried in a real session yet.
 
 ## Settings
+
+The keys are fixed: Space, C and Left Shift.
 
 The first start writes `FactoryGame\Configs\HorizontalJetpack.ini`. `Acceleration` is in cm/s² for liquid biofuel, and the other fuels scale from it. `MaxSpeed` is in cm/s, and 0 means no limit. `VerticalAcceleration` is the climb rate, and 0 restores the game's own climb limit and terminal velocity. If your file is from an older version, add that line yourself. The game picks up changes within two seconds.
 

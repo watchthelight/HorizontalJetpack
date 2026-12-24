@@ -4,13 +4,18 @@ All code is in `plugin/Source/HorizontalJetpack/Private/HorizontalJetpackModule.
 
 ## Each frame
 
-1. The mod finds the local player and stops unless they are in the air, Left Shift is down and an equipped jetpack is firing.
-2. The direction comes from the movement component's acceleration, which is the WASD input relative to the view. If it is zero, the camera's heading is used.
-3. It adds `direction * acceleration * frame time` to the horizontal velocity. Vertical velocity is left to the game.
+1. The mod finds the local player and checks for an equipped jetpack. Flying starts when the jetpack fires and ends on landing.
+2. If the player is flying and holds C, WASD or Left Shift without Space, the mod presses the input action the jetpack listens to, through Unreal's Enhanced Input. The game then burns fuel, shows the flames and tells the other players, as it does for a real key.
+3. While the jetpack fires, WASD adds `direction * acceleration * frame time` to the horizontal velocity. The direction is the movement input relative to the view. Shift without WASD uses the camera's heading.
+4. The keys decide the vertical speed, described below.
 
-## Climbing and falling
+## Vertical movement
 
-The game damps the climb once it passes a few metres per second. While the jetpack fires without Shift, the mod continues from the speed it set on the last frame and adds the fuel's acceleration. If the speed drops sharply, the player hit something, and it starts again from the real speed.
+The game adds its own lift while the jetpack fires and damps fast climbs. The mod replaces that: it continues from the vertical speed it set on the last frame. If the real speed is far off, the player hit something, and it starts again from the real speed.
+
+- Space adds the fuel's acceleration upwards, C downwards.
+- Space and C together brake to a stop and then hold that height.
+- WASD alone leaves only gravity.
 
 The engine clamps falling at the physics volume's terminal velocity. The mod raises that limit while the local player is airborne with a jetpack and puts it back afterwards. The limit belongs to the area, so anything else falling there is unclamped too.
 
