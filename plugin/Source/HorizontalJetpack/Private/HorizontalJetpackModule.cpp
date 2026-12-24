@@ -32,7 +32,7 @@ public:
 		ConfigPath = FPaths::ProjectDir() / TEXT("Configs/HorizontalJetpack.ini");
 		LoadConfig();
 		TickHandle = FWorldDelegates::OnWorldPreActorTick.AddRaw(this, &FHorizontalJetpackModule::OnTick);
-		UE_LOG(LogHorizontalJetpack, Display, TEXT("Horizontal Jetpack 1.5.2 loaded: MaxSpeed %.0f cm/s, Acceleration %.0f cm/s2"), MaxSpeed, Acceleration);
+		UE_LOG(LogHorizontalJetpack, Display, TEXT("Horizontal Jetpack 1.5.3 loaded: MaxSpeed %.0f cm/s, Acceleration %.0f cm/s2"), MaxSpeed, Acceleration);
 	}
 
 	virtual void ShutdownModule() override { FWorldDelegates::OnWorldPreActorTick.Remove(TickHandle); RestoreFallLimit(); }
@@ -48,7 +48,7 @@ private:
 	EVertical LastMode = EVertical::None;
 	double HoverHeight = 0.0;
 	bool bHoverHeight = false;
-	// Flying starts when the player fires the jetpack with Space and lasts until they land.
+	// Flying starts when the player fires the jetpack with Space, or presses Shift + C in the air, and lasts until they land.
 	bool bFlying = false;
 	double LastPress = 0.0;
 	TWeakObjectPtr<const UObject> PressJetpack;
@@ -390,7 +390,8 @@ private:
 		const UObject* Worn = Movement->IsFalling() ? FindJetpack(Character, false) : nullptr;
 		const UObject* JetPack = Worn ? FindJetpack(Character, true) : nullptr;
 		if (!Worn) { bFlying = false; }
-		else if (JetPack) { bFlying = true; }
+		// Shift + C starts it too, for hops between slides. Shift alone does not, because it is also the sprint key.
+		else if (JetPack || (bC && bSideways)) { bFlying = true; }
 		if (bFlying && !bSpace && (bC || bSideways)) { PressThrust(Controller, Character, Worn); }
 
 		// Firing with none of our keys and without our press means the jump key is not Space: treat it as Space.
