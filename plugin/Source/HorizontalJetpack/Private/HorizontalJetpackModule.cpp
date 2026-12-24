@@ -32,7 +32,7 @@ public:
 		ConfigPath = FPaths::ProjectDir() / TEXT("Configs/HorizontalJetpack.ini");
 		LoadConfig();
 		TickHandle = FWorldDelegates::OnWorldPreActorTick.AddRaw(this, &FHorizontalJetpackModule::OnTick);
-		UE_LOG(LogHorizontalJetpack, Display, TEXT("Horizontal Jetpack 1.6.0 loaded: MaxSpeed %.0f cm/s, Acceleration %.0f cm/s2"), MaxSpeed, Acceleration);
+		UE_LOG(LogHorizontalJetpack, Display, TEXT("Horizontal Jetpack 1.7.0 loaded: MaxSpeed %.0f cm/s, Acceleration %.0f cm/s2"), MaxSpeed, Acceleration);
 	}
 
 	virtual void ShutdownModule() override { FWorldDelegates::OnWorldPreActorTick.Remove(TickHandle); RestoreFallLimit(); }
@@ -69,8 +69,12 @@ private:
 	float BoostPeakSpeed = 0.f;
 	float BoostAngle = 0.f;
 	FString BoostFuel;
-	// One flight of one player: the downward speed when the jetpack last fired, and the curve that stands in for the game's.
-	struct FFall { double SpeedAtFire = 0.0; TStrongObjectPtr<UCurveFloat> Curve; TWeakObjectPtr<UCurveFloat> Previous; float Damage = 0.f; float GameDamage = 0.f; bool bDived = false; bool bSlide = false; bool bLanded = false; double LandedAt = 0.0; double Down = 0.0; double Along = 0.0; };
+	// One flight of one player: the landing speeds, and the damage curve that stands in for the game's.
+	struct FFall { TStrongObjectPtr<UCurveFloat> Curve; TWeakObjectPtr<UCurveFloat> Previous; float Damage = 0.f; float GameDamage = 0.f; bool bDived = false; bool bSlide = false; bool bLanded = false; bool bCarried = false; double BaseBefore = 0.0; double LandedAt = 0.0; double Down = 0.0; double Along = 0.0; double Highest = 0.0; double Drop = 0.0; };
+	// A landing less than 10 m below the highest point of the flight never hurts, so hops between slides are safe. Above
+	// that, 5 m/s of the landing speed is forgiven.
+	static constexpr double SafeDrop = 1000.0;
+	static constexpr double ForgivenSpeed = 500.0;
 	TMap<TWeakObjectPtr<ACharacter>, FFall> Falls;
 	struct FRemoteFlight { double LastFlying = 0.0; bool bAcceptedBefore = false; bool bIgnoredBefore = false; };
 	TMap<TWeakObjectPtr<UCharacterMovementComponent>, FRemoteFlight> RemoteFlights;
@@ -224,10 +228,9 @@ private:
 		return Params.bResult ? 1 : 0;
 	}
 
-	// Firing the jetpack resets the fall. The game takes damage from the landing speed, so while a player who has fired is
-	// in the air its damage curve is replaced by a flat one: the damage for the speed gained since the jetpack last fired.
-	// A dive (firing with C) does not reset the fall, so it hurts, unless it ends in a slide: crouch held and enough speed
-	// along the ground. The game takes the damage before the slide starts, so the slide has to be predicted.
+	// The jetpack saves the player only by slowing them down: the damage is the game's own for the real landing speed,
+	// a little softened (see SafeDrop and ForgivenSpeed). The one exception is a shallow landing that turns into a slide. The game takes the damage before the slide starts, so the slide
+	// is predicted, and a flat damage curve stands in for the game's while a player who has fired is in the air.
 	void UpdateFallDamage(ACharacter* Character, bool bDown)
 	{
 		static const FName DefaultName(TEXT("mFallDamageCurve"));
@@ -248,7 +251,7 @@ private:
 			}
 			if (Fall && FPlatformTime::Seconds() - Fall->LandedAt > 0.3)
 			{
-				if (Fall->GameDamage > 0.f) { UE_LOG(LogHorizontalJetpack, Display, TEXT("Landed: fall damage %.0f, without the mod %.0f, dived %d, slide expected %d, sliding %d, down %.0f, along %.0f cm/s"), Fall->Damage, Fall->GameDamage, Fall->bDived, Fall->bSlide, IsSliding(Character), Fall->Down, Fall->Along); }
+				if (Fall->GameDamage > 0.f) { UE_LOG(LogHorizontalJetpack, Display, TEXT("Landed: fall damage %.0f, without the mod %.0f, dived %d, slide expected %d, sliding %d, down %.0f, along %.0f cm/s, game speed at landing %.0f, drop %.0f cm"), Fall->Damage, Fall->GameDamage, Fall->bDived, Fall->bSlide, IsSliding(Character), Fall->Down, Fall->Along, Fall->BaseBefore, Fall->Drop); }
 				Falls.Remove(Character);
 			}
 			return;
@@ -260,24 +263,24 @@ private:
 			if (!Fall)
 			{
 				Fall = &Falls.Add(Character);
+				Fall->Highest = Character->GetActorLocation().Z;
 				Fall->Previous = Cast<UCurveFloat>(Override->GetObjectPropertyValue_InContainer(Character));
 				Fall->Curve.Reset(NewObject<UCurveFloat>(GetTransientPackage()));
 				Override->SetObjectPropertyValue_InContainer(Character, Fall->Curve.Get());
 			}
-			if (!bDown) { Fall->SpeedAtFire = Down; }
 			Fall->bDived = bDown;
 		}
 		if (!Fall) { return; }
-		// Slower than at the last firing (a bounce, a climb): the fall starts again from here.
-		Fall->SpeedAtFire = FMath::Min(Fall->SpeedAtFire, Down);
+		Fall->Highest = FMath::Max(Fall->Highest, Character->GetActorLocation().Z);
+		Fall->Drop = Fall->Highest - Character->GetActorLocation().Z;
 		const UCurveFloat* Game = Fall->Previous.IsValid() ? Fall->Previous.Get() : Cast<UCurveFloat>(Default->GetObjectPropertyValue_InContainer(Character));
 		if (!Game) { return; }
 		// Steeper than about 63 degrees is a crash, not a slide.
 		const double Along = Movement->Velocity.Size2D();
-		Fall->bSlide = Fall->bDived && (bDown || Movement->bWantsToCrouch) && Along >= 600.0 && Along >= Down * 0.5;
+		Fall->bSlide = (bDown || Movement->bWantsToCrouch) && Along >= 600.0 && Along >= Down * 0.5;
 		Fall->Down = Down;
 		Fall->Along = Along;
-		Fall->Damage = Fall->bSlide ? 0.f : DamageAt(Game, Down - Fall->SpeedAtFire);
+		Fall->Damage = Fall->bSlide || Fall->Drop < SafeDrop ? 0.f : DamageAt(Game, FMath::Max(0.0, Down - ForgivenSpeed));
 		Fall->GameDamage = DamageAt(Game, Down);
 		Fall->Curve->FloatCurve.Reset();
 		Fall->Curve->FloatCurve.AddKey(0.f, Fall->Damage);
@@ -325,6 +328,31 @@ private:
 			Tank.SampleHeight = Height;
 		}
 		UpdateHoverFuel(Worn, Tank.bLevel && FindJetpack(Character, true));
+	}
+
+	// Firing presses the jump action, which cancels the crouch, and the game starts a slide only from its own record of the
+	// speed (mBaseVelocity). So keep the crouch while C is held, and hand the landing speed over once.
+	static void StartSlide(UCharacterMovementComponent* Movement, FFall* Fall, bool bCrouch, bool bDiving)
+	{
+		if (!bCrouch) { return; }
+		if (bDiving) { Movement->bWantsToCrouch = true; }
+		if (!Fall || !Fall->bLanded || !Fall->bSlide) { return; }
+		Movement->bWantsToCrouch = true;
+		if (Fall->bCarried) { return; }
+		Fall->bCarried = true;
+		static const FName BaseName(TEXT("mBaseVelocity"));
+		const FStructProperty* Base = FindFProperty<FStructProperty>(Movement->GetClass(), BaseName);
+		if (!Base || Base->Struct != TBaseStructure<FVector>::Get()) { return; }
+		FVector& Speed = *Base->ContainerPtrToValuePtr<FVector>(Movement);
+		Fall->BaseBefore = Speed.Size2D();
+		const FVector Direction = (Movement->Velocity.Size2D() > 1.0 ? Movement->Velocity : Speed).GetSafeNormal2D();
+		if (Fall->BaseBefore < Fall->Along && !Direction.IsNearlyZero())
+		{
+			Speed.X = Direction.X * Fall->Along;
+			Speed.Y = Direction.Y * Fall->Along;
+			Movement->Velocity.X = Speed.X;
+			Movement->Velocity.Y = Speed.Y;
+		}
 	}
 
 	void RestoreFallLimit()
@@ -449,9 +477,7 @@ private:
 		UpdateVertical(Character, Movement, Mode, DeltaSeconds);
 		if (const UObject* Tank = FindJetpack(Character, false)) { UpdateHoverFuel(Tank, Mode == EVertical::Hover); }
 		UpdateFallDamage(Character, bC && !bUp);
-		// Firing presses the jump action, which cancels the crouch. Ask for it again on landing, so the dive becomes a slide.
-		const FFall* Landed = Falls.Find(Character);
-		if (Landed && Landed->bLanded && Landed->bSlide && bC && !bSpace) { Movement->bWantsToCrouch = true; }
+		StartSlide(Movement, Falls.Find(Character), bC && !bSpace, Mode == EVertical::Down);
 
 		const float Speed = static_cast<float>(Movement->Velocity.Size2D());
 		if (!JetPack || !bSideways) { EndBoost(Speed); return; }
