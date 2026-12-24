@@ -32,7 +32,7 @@ public:
 		ConfigPath = FPaths::ProjectDir() / TEXT("Configs/HorizontalJetpack.ini");
 		LoadConfig();
 		TickHandle = FWorldDelegates::OnWorldPreActorTick.AddRaw(this, &FHorizontalJetpackModule::OnTick);
-		UE_LOG(LogHorizontalJetpack, Display, TEXT("Horizontal Jetpack 1.5.1 loaded: MaxSpeed %.0f cm/s, Acceleration %.0f cm/s2"), MaxSpeed, Acceleration);
+		UE_LOG(LogHorizontalJetpack, Display, TEXT("Horizontal Jetpack 1.5.2 loaded: MaxSpeed %.0f cm/s, Acceleration %.0f cm/s2"), MaxSpeed, Acceleration);
 	}
 
 	virtual void ShutdownModule() override { FWorldDelegates::OnWorldPreActorTick.Remove(TickHandle); RestoreFallLimit(); }
@@ -70,7 +70,7 @@ private:
 	float BoostAngle = 0.f;
 	FString BoostFuel;
 	// One flight of one player: the downward speed when the jetpack last fired, and the curve that stands in for the game's.
-	struct FFall { double SpeedAtFire = 0.0; TStrongObjectPtr<UCurveFloat> Curve; TWeakObjectPtr<UCurveFloat> Previous; float Damage = 0.f; float GameDamage = 0.f; bool bDived = false; bool bSlide = false; bool bLanded = false; double LandedAt = 0.0; };
+	struct FFall { double SpeedAtFire = 0.0; TStrongObjectPtr<UCurveFloat> Curve; TWeakObjectPtr<UCurveFloat> Previous; float Damage = 0.f; float GameDamage = 0.f; bool bDived = false; bool bSlide = false; bool bLanded = false; double LandedAt = 0.0; double Down = 0.0; double Along = 0.0; };
 	TMap<TWeakObjectPtr<ACharacter>, FFall> Falls;
 	struct FRemoteFlight { double LastFlying = 0.0; bool bAcceptedBefore = false; bool bIgnoredBefore = false; };
 	TMap<TWeakObjectPtr<UCharacterMovementComponent>, FRemoteFlight> RemoteFlights;
@@ -244,7 +244,7 @@ private:
 			}
 			if (Fall && FPlatformTime::Seconds() - Fall->LandedAt > 0.3)
 			{
-				if (Fall->GameDamage > 0.f) { UE_LOG(LogHorizontalJetpack, Display, TEXT("Landed: fall damage %.0f, without the mod %.0f, dived %d, slide expected %d, sliding %d"), Fall->Damage, Fall->GameDamage, Fall->bDived, Fall->bSlide, IsSliding(Character)); }
+				if (Fall->GameDamage > 0.f) { UE_LOG(LogHorizontalJetpack, Display, TEXT("Landed: fall damage %.0f, without the mod %.0f, dived %d, slide expected %d, sliding %d, down %.0f, along %.0f cm/s"), Fall->Damage, Fall->GameDamage, Fall->bDived, Fall->bSlide, IsSliding(Character), Fall->Down, Fall->Along); }
 				Falls.Remove(Character);
 			}
 			return;
@@ -268,7 +268,11 @@ private:
 		Fall->SpeedAtFire = FMath::Min(Fall->SpeedAtFire, Down);
 		const UCurveFloat* Game = Fall->Previous.IsValid() ? Fall->Previous.Get() : Cast<UCurveFloat>(Default->GetObjectPropertyValue_InContainer(Character));
 		if (!Game) { return; }
-		Fall->bSlide = Fall->bDived && (bDown || Movement->bWantsToCrouch) && Movement->Velocity.Size2D() >= 600.0;
+		// Steeper than about 63 degrees is a crash, not a slide.
+		const double Along = Movement->Velocity.Size2D();
+		Fall->bSlide = Fall->bDived && (bDown || Movement->bWantsToCrouch) && Along >= 600.0 && Along >= Down * 0.5;
+		Fall->Down = Down;
+		Fall->Along = Along;
 		Fall->Damage = Fall->bSlide ? 0.f : DamageAt(Game, Down - Fall->SpeedAtFire);
 		Fall->GameDamage = DamageAt(Game, Down);
 		Fall->Curve->FloatCurve.Reset();
@@ -394,6 +398,9 @@ private:
 		const EVertical Mode = !JetPack ? EVertical::None : bUp ? (bC ? EVertical::Hover : EVertical::Up) : bC ? EVertical::Down : EVertical::Coast;
 		UpdateVertical(Character, Movement, Mode, DeltaSeconds);
 		UpdateFallDamage(Character, bC && !bUp);
+		// Firing presses the jump action, which cancels the crouch. Ask for it again on landing, so the dive becomes a slide.
+		const FFall* Landed = Falls.Find(Character);
+		if (Landed && Landed->bLanded && Landed->bSlide && bC && !bSpace) { Movement->bWantsToCrouch = true; }
 
 		const float Speed = static_cast<float>(Movement->Velocity.Size2D());
 		if (!JetPack || !bSideways) { EndBoost(Speed); return; }
