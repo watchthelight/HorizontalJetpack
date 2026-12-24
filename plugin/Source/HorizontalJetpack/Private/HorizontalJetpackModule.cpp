@@ -32,7 +32,7 @@ public:
 		ConfigPath = FPaths::ProjectDir() / TEXT("Configs/HorizontalJetpack.ini");
 		LoadConfig();
 		TickHandle = FWorldDelegates::OnWorldPreActorTick.AddRaw(this, &FHorizontalJetpackModule::OnTick);
-		UE_LOG(LogHorizontalJetpack, Display, TEXT("Horizontal Jetpack 1.5.3 loaded: MaxSpeed %.0f cm/s, Acceleration %.0f cm/s2"), MaxSpeed, Acceleration);
+		UE_LOG(LogHorizontalJetpack, Display, TEXT("Horizontal Jetpack 1.6.0 loaded: MaxSpeed %.0f cm/s, Acceleration %.0f cm/s2"), MaxSpeed, Acceleration);
 	}
 
 	virtual void ShutdownModule() override { FWorldDelegates::OnWorldPreActorTick.Remove(TickHandle); RestoreFallLimit(); }
@@ -75,6 +75,10 @@ private:
 	struct FRemoteFlight { double LastFlying = 0.0; bool bAcceptedBefore = false; bool bIgnoredBefore = false; };
 	TMap<TWeakObjectPtr<UCharacterMovementComponent>, FRemoteFlight> RemoteFlights;
 	bool bLoggedFuels = false;
+	// Fuel of one jetpack at the last frame, to give back part of what hovering burned.
+	static constexpr float HoverFuelShare = 0.25f;
+	struct FTank { float Fuel = 0.f; bool bHovered = false; float Used = 0.f; float Saved = 0.f; double SampleTime = 0.0; double SampleHeight = 0.0; bool bLevel = false; };
+	TMap<TWeakObjectPtr<const UObject>, FTank> Tanks;
 
 	void LoadConfig()
 	{
@@ -178,7 +182,7 @@ private:
 			const APlayerController* Player = It->Get();
 			ACharacter* Character = Player && !Player->IsLocalController() ? Cast<ACharacter>(Player->GetPawn()) : nullptr;
 			UCharacterMovementComponent* Movement = Character ? Character->GetCharacterMovement() : nullptr;
-			if (Movement) { UpdateFallDamage(Character, Movement->bWantsToCrouch); }
+			if (Movement) { UpdateFallDamage(Character, Movement->bWantsToCrouch); UpdateRemoteHover(Character, Now); }
 			if (Movement && Movement->IsFalling() && FindJetpack(Character, false))
 			{
 				if (!RemoteFlights.Contains(Movement))
@@ -279,6 +283,50 @@ private:
 		Fall->Curve->FloatCurve.AddKey(0.f, Fall->Damage);
 	}
 
+	// Hovering costs a quarter of the fuel. The game takes fuel from mCurrentFuel each frame, on the host only, so the host
+	// puts three quarters of the last frame's burn back. An empty tank is left alone: that is when the game refills it.
+	void UpdateHoverFuel(const UObject* Worn, bool bHovering)
+	{
+		static const FName FuelName(TEXT("mCurrentFuel"));
+		const AActor* Item = Cast<AActor>(Worn);
+		const FFloatProperty* Property = Item && Item->HasAuthority() ? FindFProperty<FFloatProperty>(Worn->GetClass(), FuelName) : nullptr;
+		if (!Property) { return; }
+		void* Address = Property->ContainerPtrToValuePtr<void>(const_cast<UObject*>(Worn));
+		float Fuel = Property->GetPropertyValue(Address);
+		FTank& Tank = Tanks.FindOrAdd(Worn);
+		if (Tank.bHovered && Fuel > 0.f && Fuel < Tank.Fuel)
+		{
+			const float Burned = Tank.Fuel - Fuel;
+			Fuel += Burned * (1.f - HoverFuelShare);
+			Property->SetPropertyValue(Address, Fuel);
+			Tank.Used += Burned * HoverFuelShare;
+			Tank.Saved += Burned * (1.f - HoverFuelShare);
+		}
+		if (!bHovering && Tank.Saved > 0.f)
+		{
+			UE_LOG(LogHorizontalJetpack, Display, TEXT("Hover used %.3f of a tank, normal cost %.3f"), Tank.Used, Tank.Used + Tank.Saved);
+			Tank.Used = Tank.Saved = 0.f;
+		}
+		Tank.Fuel = Fuel;
+		Tank.bHovered = bHovering;
+	}
+
+	// The host cannot see a joined player's keys. Firing while the height stays the same (under 1.5 m/s) is hovering.
+	void UpdateRemoteHover(const ACharacter* Character, double Now)
+	{
+		const UObject* Worn = FindJetpack(Character, false);
+		if (!Worn) { return; }
+		FTank& Tank = Tanks.FindOrAdd(Worn);
+		const double Height = Character->GetActorLocation().Z;
+		if (Now - Tank.SampleTime >= 0.25)
+		{
+			Tank.bLevel = Now - Tank.SampleTime < 1.0 && FMath::Abs(Height - Tank.SampleHeight) < 150.0 * (Now - Tank.SampleTime);
+			Tank.SampleTime = Now;
+			Tank.SampleHeight = Height;
+		}
+		UpdateHoverFuel(Worn, Tank.bLevel && FindJetpack(Character, true));
+	}
+
 	void RestoreFallLimit()
 	{
 		if (APhysicsVolume* Volume = FallVolume.Get()) { Volume->TerminalVelocity = FallVolumeLimit; }
@@ -375,6 +423,7 @@ private:
 	{
 		if (!World || !World->IsGameWorld() || TickType == LEVELTICK_PauseTick || DeltaSeconds <= 0.f) { return; }
 		for (auto It = Falls.CreateIterator(); It; ++It) { if (!It.Key().IsValid()) { It.RemoveCurrent(); } }
+		for (auto It = Tanks.CreateIterator(); It; ++It) { if (!It.Key().IsValid()) { It.RemoveCurrent(); } }
 		if (World->GetNetMode() == NM_ListenServer) { AcceptRemoteFlight(World); }
 
 		const double Now = FPlatformTime::Seconds();
@@ -398,6 +447,7 @@ private:
 		const bool bUp = bSpace || Now - LastPress > 0.2;
 		const EVertical Mode = !JetPack ? EVertical::None : bUp ? (bC ? EVertical::Hover : EVertical::Up) : bC ? EVertical::Down : EVertical::Coast;
 		UpdateVertical(Character, Movement, Mode, DeltaSeconds);
+		if (const UObject* Tank = FindJetpack(Character, false)) { UpdateHoverFuel(Tank, Mode == EVertical::Hover); }
 		UpdateFallDamage(Character, bC && !bUp);
 		// Firing presses the jump action, which cancels the crouch. Ask for it again on landing, so the dive becomes a slide.
 		const FFall* Landed = Falls.Find(Character);
