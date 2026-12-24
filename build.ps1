@@ -14,7 +14,7 @@ Copy-Item "$PSScriptRoot\plugin\Binaries\Win64\$dll" $bin -Force
 [ordered]@{ BuildId = 'SML'; Modules = @{ $name = $dll } } | ConvertTo-Json | Set-Content "$bin\FactoryGameSteam-Win64-Shipping.modules"
 # SML is a dependency of the shipped plugin only; the build project does not contain it.
 $p = Get-Content "$PSScriptRoot\plugin\$name.uplugin" -Raw | ConvertFrom-Json
-$p | Add-Member Plugins @([ordered]@{ Name = 'SML'; Enabled = $true; SemVersion = '^3.12.1' })
+$p.Plugins = @([ordered]@{ Name = 'SML'; Enabled = $true; SemVersion = '^3.12.1' }, [ordered]@{ Name = 'EnhancedInput'; Enabled = $true; BasePlugin = $true })
 $p | ConvertTo-Json -Depth 6 | Set-Content "$PSScriptRoot\dist\$name\$name.uplugin"
 
 if ($Install) {

@@ -1,11 +1,14 @@
-// <wtl> HorizontalJetpack: hold Left Shift while the jetpack is firing to thrust along WASD. Author: watchthelight
+// <wtl> HorizontalJetpack: fly with the jetpack: Space up, C down, both to hover, WASD sideways. Author: watchthelight
 // Keeps the build folder path out of the DLL (check messages embed __FILE__).
 #line 4 "HorizontalJetpackModule.cpp"
 #include "CoreMinimal.h"
 #include "Modules/ModuleManager.h"
 #include "Curves/CurveFloat.h"
 #include "Engine/Engine.h"
+#include "Engine/LocalPlayer.h"
 #include "Engine/World.h"
+#include "EnhancedInputComponent.h"
+#include "EnhancedInputSubsystems.h"
 #include "GameFramework/Character.h"
 #include "GameFramework/CharacterMovementComponent.h"
 #include "GameFramework/PhysicsVolume.h"
@@ -29,7 +32,7 @@ public:
 		ConfigPath = FPaths::ProjectDir() / TEXT("Configs/HorizontalJetpack.ini");
 		LoadConfig();
 		TickHandle = FWorldDelegates::OnWorldPreActorTick.AddRaw(this, &FHorizontalJetpackModule::OnTick);
-		UE_LOG(LogHorizontalJetpack, Display, TEXT("Horizontal Jetpack 1.4.0 loaded: MaxSpeed %.0f cm/s, Acceleration %.0f cm/s2"), MaxSpeed, Acceleration);
+		UE_LOG(LogHorizontalJetpack, Display, TEXT("Horizontal Jetpack 1.5.0 loaded: MaxSpeed %.0f cm/s, Acceleration %.0f cm/s2"), MaxSpeed, Acceleration);
 	}
 
 	virtual void ShutdownModule() override { FWorldDelegates::OnWorldPreActorTick.Remove(TickHandle); RestoreFallLimit(); }
@@ -39,10 +42,17 @@ private:
 	// 0 = no limit: the player keeps accelerating for as long as the jetpack fires.
 	float MaxSpeed = 0.f;
 	float Acceleration = 2000.f;
-	// Climb rate while the jetpack fires without Shift. 0 = the game's own climb limit and terminal velocity.
+	// Climb rate with Space. 0 = the game's own climb limit and terminal velocity.
 	float VerticalAcceleration = 2000.f;
-	bool bClimbing = false;
-	bool bClimbingDown = false;
+	enum class EVertical : uint8 { None, Up, Down, Hover, Coast };
+	EVertical LastMode = EVertical::None;
+	double HoverHeight = 0.0;
+	bool bHoverHeight = false;
+	// Flying starts when the player fires the jetpack with Space and lasts until they land.
+	bool bFlying = false;
+	double LastPress = 0.0;
+	TWeakObjectPtr<const UObject> PressJetpack;
+	TWeakObjectPtr<const UInputAction> PressAction;
 	double ClimbVelocity = 0.0;
 	double ClimbPeak = 0.0;
 	double FallPeak = 0.0;
@@ -71,7 +81,7 @@ private:
 		IFileManager& Files = IFileManager::Get();
 		if (!Files.FileExists(*ConfigPath))
 		{
-			FFileHelper::SaveStringToFile(TEXT("; Horizontal Jetpack. 100 = 1 m/s. Acceleration is for packaged liquid biofuel; other fuels scale from it by their thrust. MaxSpeed=0 means no speed limit. Changes apply within two seconds, no restart needed.\r\nMaxSpeed=0\r\nAcceleration=2000\r\n; Climb acceleration with Space alone. 0 = the game's own climb limit and terminal velocity.\r\nVerticalAcceleration=2000\r\n"), *ConfigPath);
+			FFileHelper::SaveStringToFile(TEXT("; Horizontal Jetpack. 100 = 1 m/s. Acceleration is for packaged liquid biofuel; other fuels scale from it by their thrust. MaxSpeed=0 means no speed limit. Changes apply within two seconds, no restart needed.\r\nMaxSpeed=0\r\nAcceleration=2000\r\n; Climb acceleration with Space. 0 = the game's own climb limit and terminal velocity.\r\nVerticalAcceleration=2000\r\n"), *ConfigPath);
 		}
 		const FDateTime Stamp = Files.GetTimeStamp(*ConfigPath);
 		if (Stamp == ConfigStamp) { return; }
@@ -232,7 +242,7 @@ private:
 				Fall->LandedAt = FPlatformTime::Seconds();
 				if (Override->GetObjectPropertyValue_InContainer(Character) == Fall->Curve.Get()) { Override->SetObjectPropertyValue_InContainer(Character, Fall->Previous.Get()); }
 			}
-			if (Fall && FPlatformTime::Seconds() - Fall->LandedAt > 0.1)
+			if (Fall && FPlatformTime::Seconds() - Fall->LandedAt > 0.3)
 			{
 				if (Fall->GameDamage > 0.f) { UE_LOG(LogHorizontalJetpack, Display, TEXT("Landed: fall damage %.0f, without the mod %.0f, dived %d, slide expected %d, sliding %d"), Fall->Damage, Fall->GameDamage, Fall->bDived, Fall->bSlide, IsSliding(Character)); }
 				Falls.Remove(Character);
@@ -271,9 +281,41 @@ private:
 		FallVolume.Reset();
 	}
 
-	// Vertical movement of the local player: no terminal velocity while airborne with a jetpack, and no climb limit
-	// while it fires without Shift. With Shift the game's own climb is kept, so the player can fly level.
-	void UpdateVertical(const ACharacter* Character, UCharacterMovementComponent* Movement, bool bShift, bool bDown, float DeltaSeconds)
+	// Fires the jetpack without Space: presses the input action the jetpack itself listens to, for this frame. The game then
+	// handles fuel, effects and the other players as it does for a real key.
+	void PressThrust(const APlayerController* Controller, const ACharacter* Character, const UObject* Worn)
+	{
+		if (PressJetpack.Get() != Worn || !PressAction.IsValid())
+		{
+			PressJetpack = Worn;
+			PressAction.Reset();
+			const AActor* Item = Cast<AActor>(Worn);
+			for (const UInputComponent* Input : { Item ? Item->InputComponent.Get() : nullptr, Character->InputComponent.Get(), Controller->InputComponent.Get() })
+			{
+				const UEnhancedInputComponent* Enhanced = Cast<UEnhancedInputComponent>(Input);
+				if (!Enhanced || PressAction.IsValid()) { continue; }
+				for (const TUniquePtr<FEnhancedInputActionEventBinding>& Binding : Enhanced->GetActionEventBindings())
+				{
+					if (!Binding || !Binding->GetAction() || !Binding->IsBoundToObject(Worn)) { continue; }
+					const FString Name = Binding->GetAction()->GetName();
+					if (Name.Contains(TEXT("Jump")) || Name.Contains(TEXT("Thrust")) || Name.Contains(TEXT("Jet"))) { PressAction = Binding->GetAction(); break; }
+				}
+			}
+			const bool bFound = PressAction.IsValid();
+			if (!bFound) { PressAction = FindObject<UInputAction>(nullptr, TEXT("/Game/FactoryGame/Inputs/Player/Movement/IA_Jump.IA_Jump")); }
+			UE_LOG(LogHorizontalJetpack, Display, TEXT("Thrust action: %s (%s)"), PressAction.IsValid() ? *PressAction->GetName() : TEXT("none"), bFound ? TEXT("bound by the jetpack") : TEXT("fallback"));
+		}
+		UEnhancedInputLocalPlayerSubsystem* Input = ULocalPlayer::GetSubsystem<UEnhancedInputLocalPlayerSubsystem>(Controller->GetLocalPlayer());
+		if (Input && PressAction.IsValid())
+		{
+			Input->InjectInputForAction(PressAction.Get(), FInputActionValue(true), {}, {});
+			LastPress = FPlatformTime::Seconds();
+		}
+	}
+
+	// Vertical movement of the local player. There is no terminal velocity while airborne with a jetpack. While it fires,
+	// the mode decides the vertical speed, and the lift the game adds each frame is dropped.
+	void UpdateVertical(const ACharacter* Character, UCharacterMovementComponent* Movement, EVertical Mode, float DeltaSeconds)
 	{
 		const UObject* Worn = Movement->IsFalling() ? FindJetpack(Character, false) : nullptr;
 		APhysicsVolume* Volume = Worn && VerticalAcceleration > 0.f ? Movement->GetPhysicsVolume() : nullptr;
@@ -283,26 +325,46 @@ private:
 			if (Volume) { FallVolume = Volume; FallVolumeLimit = Volume->TerminalVelocity; Volume->TerminalVelocity = 1.0e6f; }
 		}
 		const double Vertical = Movement->Velocity.Z;
-		if (Worn) { FallPeak = FMath::Min(FallPeak, Vertical); }
+		if (Worn) { FallPeak = FMath::Min(FallPeak, Vertical); ClimbPeak = FMath::Max(ClimbPeak, Vertical); }
 		else
 		{
 			if (ClimbPeak > 500.0 || FallPeak < -3000.0) { UE_LOG(LogHorizontalJetpack, Display, TEXT("Flight: fastest climb %.0f, fastest fall %.0f cm/s"), ClimbPeak, -FallPeak); }
 			ClimbPeak = FallPeak = 0.0;
 		}
-		if (!Worn || (!bDown && (bShift || VerticalAcceleration <= 0.f)) || !FindJetpack(Character, true)) { bClimbing = false; ClimbPeak = FMath::Max(ClimbPeak, Worn ? Vertical : 0.0); return; }
+		if (!Worn || (Mode == EVertical::Up && VerticalAcceleration <= 0.f) || !FindJetpack(Character, true)) { Mode = EVertical::None; }
+		if (Mode != EVertical::Hover) { bHoverHeight = false; }
+		if (Mode != LastMode && Mode != EVertical::None)
+		{
+			static const TCHAR* Names[] = { TEXT("none"), TEXT("up"), TEXT("down"), TEXT("hover"), TEXT("sideways only") };
+			UE_LOG(LogHorizontalJetpack, Display, TEXT("Thrust %s, vertical speed %.0f cm/s, height %.0f"), Names[static_cast<uint8>(Mode)], Vertical, Character->GetActorLocation().Z);
+		}
+		const EVertical Previous = LastMode;
+		LastMode = Mode;
+		if (Mode == EVertical::None) { return; }
 
-		// The game damps the climb each frame, so continue from the speed set last frame. A large drop means the
+		const double Delta = FMath::Min(DeltaSeconds, 0.1f);
+		const double Step = (VerticalAcceleration > 0.f ? VerticalAcceleration : Acceleration) * CurrentFuelScale(Worn).Acceleration * Delta;
+		// Continue from the speed set last frame, because the game changes it in between. A large difference means the
 		// player hit something: start again from the real speed.
-		const double Sign = bDown ? -1.0 : 1.0;
-		const double Rate = VerticalAcceleration > 0.f ? VerticalAcceleration : Acceleration;
-		const bool bBlocked = !bClimbing || bClimbingDown != bDown || Sign * (ClimbVelocity - Vertical) > FMath::Max(500.0, FMath::Abs(ClimbVelocity) * 0.25);
-		const double Next = (bBlocked ? Vertical : ClimbVelocity) + Sign * Rate * CurrentFuelScale(Worn).Acceleration * FMath::Min(DeltaSeconds, 0.1f);
-		// C pushes down against the jetpack's own lift, which the game has already added to the speed.
-		ClimbVelocity = bDown ? FMath::Min(Vertical, Next) : FMath::Max(Vertical, Next);
-		bClimbingDown = bDown;
-		bClimbing = true;
+		const double Limit = FMath::Max(500.0, FMath::Abs(ClimbVelocity) * 0.25);
+		const bool bBlocked = Previous == EVertical::None || (Mode == EVertical::Up ? ClimbVelocity - Vertical > Limit : Mode == EVertical::Down ? Vertical - ClimbVelocity > Limit : FMath::Abs(Vertical - ClimbVelocity) > Limit);
+		const double From = bBlocked ? Vertical : ClimbVelocity;
+		switch (Mode)
+		{
+		case EVertical::Up: ClimbVelocity = FMath::Max(Vertical, From + Step); break;
+		case EVertical::Down: ClimbVelocity = FMath::Min(Vertical, From - Step); break;
+		case EVertical::Coast: ClimbVelocity = From + Movement->GetGravityZ() * Delta; break;
+		default:
+		{
+			// Hover: brake to a stop at twice the climb rate, then hold that height.
+			const double Height = Character->GetActorLocation().Z;
+			ClimbVelocity = From > 0.0 ? FMath::Max(0.0, From - 2.0 * Step) : FMath::Min(0.0, From + 2.0 * Step);
+			if (bHoverHeight && FMath::Abs(HoverHeight - Height) > 100.0) { bHoverHeight = false; }
+			if (!bHoverHeight && FMath::Abs(ClimbVelocity) < 1.0) { bHoverHeight = true; HoverHeight = Height; }
+			if (bHoverHeight) { ClimbVelocity = 0.0; Movement->Velocity.Z = (HoverHeight - Height) * 5.0; return; }
+		}
+		}
 		Movement->Velocity.Z = ClimbVelocity;
-		ClimbPeak = FMath::Max(ClimbPeak, ClimbVelocity);
 	}
 
 	void OnTick(UWorld* World, ELevelTick TickType, float DeltaSeconds)
@@ -317,13 +379,25 @@ private:
 		APlayerController* Controller = GEngine ? GEngine->GetFirstLocalPlayerController(World) : nullptr;
 		ACharacter* Character = Controller ? Cast<ACharacter>(Controller->GetPawn()) : nullptr;
 		UCharacterMovementComponent* Movement = Character ? Character->GetCharacterMovement() : nullptr;
-		if (!Movement) { bBoosting = bClimbing = false; RestoreFallLimit(); return; }
-		UpdateVertical(Character, Movement, Controller->IsInputKeyDown(EKeys::LeftShift), Controller->IsInputKeyDown(EKeys::C), DeltaSeconds);
-		UpdateFallDamage(Character, Controller->IsInputKeyDown(EKeys::C));
+		if (!Movement) { bBoosting = bFlying = false; LastMode = EVertical::None; RestoreFallLimit(); return; }
+		const bool bSpace = Controller->IsInputKeyDown(EKeys::SpaceBar);
+		const bool bC = Controller->IsInputKeyDown(EKeys::C);
+		// The component's acceleration is the WASD input. Shift without WASD pushes where the camera looks.
+		const bool bSideways = !Movement->GetCurrentAcceleration().GetSafeNormal2D().IsNearlyZero() || Controller->IsInputKeyDown(EKeys::LeftShift);
+		const UObject* Worn = Movement->IsFalling() ? FindJetpack(Character, false) : nullptr;
+		const UObject* JetPack = Worn ? FindJetpack(Character, true) : nullptr;
+		if (!Worn) { bFlying = false; }
+		else if (JetPack) { bFlying = true; }
+		if (bFlying && !bSpace && (bC || bSideways)) { PressThrust(Controller, Character, Worn); }
+
+		// Firing with none of our keys and without our press means the jump key is not Space: treat it as Space.
+		const bool bUp = bSpace || Now - LastPress > 0.2;
+		const EVertical Mode = !JetPack ? EVertical::None : bUp ? (bC ? EVertical::Hover : EVertical::Up) : bC ? EVertical::Down : EVertical::Coast;
+		UpdateVertical(Character, Movement, Mode, DeltaSeconds);
+		UpdateFallDamage(Character, bC && !bUp);
 
 		const float Speed = static_cast<float>(Movement->Velocity.Size2D());
-		const UObject* JetPack = Movement->IsFalling() && Controller->IsInputKeyDown(EKeys::LeftShift) ? FindJetpack(Character, true) : nullptr;
-		if (!JetPack) { EndBoost(Speed); return; }
+		if (!JetPack || !bSideways) { EndBoost(Speed); return; }
 		const FFuelScale Fuel = CurrentFuelScale(JetPack);
 
 		// WASD, relative to the view (the component's acceleration is the movement input). No key held: push where the camera looks.
