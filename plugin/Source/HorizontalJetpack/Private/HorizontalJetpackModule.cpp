@@ -60,7 +60,7 @@ private:
 	float BoostAngle = 0.f;
 	FString BoostFuel;
 	// One flight of one player: the downward speed when the jetpack last fired, and the curve that stands in for the game's.
-	struct FFall { double SpeedAtFire = 0.0; TStrongObjectPtr<UCurveFloat> Curve; TWeakObjectPtr<UCurveFloat> Previous; float Damage = 0.f; float GameDamage = 0.f; bool bDived = false; bool bSlide = false; };
+	struct FFall { double SpeedAtFire = 0.0; TStrongObjectPtr<UCurveFloat> Curve; TWeakObjectPtr<UCurveFloat> Previous; float Damage = 0.f; float GameDamage = 0.f; bool bDived = false; bool bSlide = false; bool bLanded = false; double LandedAt = 0.0; };
 	TMap<TWeakObjectPtr<ACharacter>, FFall> Falls;
 	struct FRemoteFlight { double LastFlying = 0.0; bool bAcceptedBefore = false; bool bIgnoredBefore = false; };
 	TMap<TWeakObjectPtr<UCharacterMovementComponent>, FRemoteFlight> RemoteFlights;
@@ -199,11 +199,15 @@ private:
 		return FMath::Max(Curve->GetFloatValue(static_cast<float>(Speed)), Curve->GetFloatValue(static_cast<float>(-Speed)));
 	}
 
-	static bool IsSliding(const UCharacterMovementComponent* Movement)
+	// 1 or 0, or -1 if the game no longer has the function.
+	static int32 IsSliding(ACharacter* Character)
 	{
-		static const FName Name(TEXT("mIsSliding"));
-		const FBoolProperty* Property = FindFProperty<FBoolProperty>(Movement->GetClass(), Name);
-		return Property && Property->GetPropertyValue_InContainer(Movement);
+		static const FName Name(TEXT("IsSliding"));
+		UFunction* Function = Character->FindFunction(Name);
+		struct { bool bResult = false; } Params;
+		if (!Function || Function->ParmsSize != sizeof(Params)) { return -1; }
+		Character->ProcessEvent(Function, &Params);
+		return Params.bResult ? 1 : 0;
 	}
 
 	// Firing the jetpack resets the fall. The game takes damage from the landing speed, so while a player who has fired is
@@ -222,14 +226,20 @@ private:
 		FFall* Fall = Falls.Find(Character);
 		if (!Movement->IsFalling() || !FindJetpack(Character, false))
 		{
-			if (Fall)
+			if (Fall && !Fall->bLanded)
 			{
+				Fall->bLanded = true;
+				Fall->LandedAt = FPlatformTime::Seconds();
 				if (Override->GetObjectPropertyValue_InContainer(Character) == Fall->Curve.Get()) { Override->SetObjectPropertyValue_InContainer(Character, Fall->Previous.Get()); }
-				if (Fall->GameDamage > 0.f) { UE_LOG(LogHorizontalJetpack, Display, TEXT("Landed: fall damage %.0f, without the mod %.0f, dived %d, slide expected %d, sliding %d"), Fall->Damage, Fall->GameDamage, Fall->bDived, Fall->bSlide, IsSliding(Movement)); }
+			}
+			if (Fall && FPlatformTime::Seconds() - Fall->LandedAt > 0.1)
+			{
+				if (Fall->GameDamage > 0.f) { UE_LOG(LogHorizontalJetpack, Display, TEXT("Landed: fall damage %.0f, without the mod %.0f, dived %d, slide expected %d, sliding %d"), Fall->Damage, Fall->GameDamage, Fall->bDived, Fall->bSlide, IsSliding(Character)); }
 				Falls.Remove(Character);
 			}
 			return;
 		}
+		if (Fall && Fall->bLanded) { Falls.Remove(Character); Fall = nullptr; }
 		const double Down = FMath::Max(0.0, -Movement->Velocity.Z);
 		if (FindJetpack(Character, true))
 		{
