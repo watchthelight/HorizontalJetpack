@@ -2,7 +2,9 @@
 
 A Satisfactory mod. Hold **Left Shift** while the jetpack is firing and it pushes you along WASD. With no movement key held, it pushes where you look.
 
-You keep accelerating for as long as the jetpack fires. The fuel sets the rate:
+You keep accelerating for as long as the jetpack fires. The fuel sets the rate.
+
+Hold **Space** without Shift and you keep accelerating upwards at the same rate, with no climb limit. Falling with a jetpack on has no terminal velocity either. While Shift is held the game's normal climb applies, so you can fly level.
 
 | Fuel | Acceleration |
 |---|---|
@@ -27,7 +29,7 @@ The host and every player who wants the thrust need the mod, version 1.2.0 or ne
 
 ## Settings
 
-The first start writes `FactoryGame\Configs\HorizontalJetpack.ini`. `Acceleration` is in cm/s² for liquid biofuel, and the other fuels scale from it. `MaxSpeed` is in cm/s, and 0 means no limit. The game picks up changes within two seconds.
+The first start writes `FactoryGame\Configs\HorizontalJetpack.ini`. `Acceleration` is in cm/s² for liquid biofuel, and the other fuels scale from it. `MaxSpeed` is in cm/s, and 0 means no limit. `VerticalAcceleration` is the climb rate, and 0 restores the game's own climb limit and terminal velocity. If your file is from an older version, add that line yourself. The game picks up changes within two seconds.
 
 ## Build
 

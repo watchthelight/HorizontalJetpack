@@ -8,6 +8,12 @@ All code is in `plugin/Source/HorizontalJetpack/Private/HorizontalJetpackModule.
 2. The direction comes from the movement component's acceleration, which is the WASD input relative to the view. If it is zero, the camera's heading is used.
 3. It adds `direction * acceleration * frame time` to the horizontal velocity. Vertical velocity is left to the game.
 
+## Climbing and falling
+
+The game damps the climb once it passes a few metres per second. While the jetpack fires without Shift, the mod continues from the speed it set on the last frame and adds the fuel's acceleration. If the speed drops sharply, the player hit something, and it starts again from the real speed.
+
+The engine clamps falling at the physics volume's terminal velocity. The mod raises that limit while the local player is airborne with a jetpack and puts it back afterwards. The limit belongs to the area, so anything else falling there is unclamped too.
+
 ## Fuel
 
 Each fuel has a thrust power in the game's data (`mThrustPower`). The mod divides it by 5000, the value for liquid biofuel, and multiplies the configured acceleration by the result.
